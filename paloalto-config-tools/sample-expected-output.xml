@@ -1,0 +1,24 @@
+<config version="11.1" urldb-version="20261209">
+  <devices>
+    <entry name="localhost.localdomain">
+      <deviceconfig>
+        <system>
+          <hostname>example-hostname</hostname>
+          <ip-address>xxx.xxx.xxx.xxx</ip-address>
+          <description>2号機 テスト用ダミー設定</description>
+        </system>
+      </deviceconfig>
+    </entry>
+  </devices>
+  <mgt-config>
+    <users>
+      <entry name="admin">
+        <permissions>
+          <role-based>
+            <superuser>yes</superuser>
+          </role-based>
+        </permissions>
+      </entry>
+    </users>
+  </mgt-config>
+</config>
