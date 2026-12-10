@@ -1,12 +1,15 @@
 ﻿# build_rootca_slide.ps1
 # ルートCA証明書・秘密鍵の取得対応 調査フローと現状結果 (1枚サマリ)
 # PowerPoint COM automation / Windows PowerShell 5.1
-# Note: Python版とほぼ同じレイアウト。グラデーションと影は簡略化。
+# 起動は run_build_rootca_slide.bat から (ExecutionPolicy回避のため)
 
 $ErrorActionPreference = 'Stop'
+$LogFile = Join-Path $PSScriptRoot 'build_rootca_slide_error.txt'
 
 function Pt($inch) { $inch * 72 }
 function RGB($r, $g, $b) { $r + ($g * 256) + ($b * 65536) }
+
+try {
 
 $NAVY   = RGB 31 56 100
 $GRAY   = RGB 89 89 89
@@ -21,13 +24,13 @@ $REDTX   = RGB 192 0 0
 $AMBERBG = RGB 255 243 214
 $AMBERTX = RGB 156 101 0
 $WHITE   = RGB 255 255 255
-$DARK    = RGB 32 32 32
 $GOLD    = RGB 232 168 19
 $FONT    = 'Meiryo UI'
 $MONO    = 'Consolas'
 
 $pp = New-Object -ComObject PowerPoint.Application
 $pp.Visible = -1
+try { $pp.DisplayAlerts = 1 } catch {}
 $pres = $pp.Presentations.Add()
 $pres.PageSetup.SlideWidth = 960
 $pres.PageSetup.SlideHeight = 540
@@ -37,7 +40,7 @@ function Add-Shape($type, $x, $y, $w, $h, $fill, $line, $lineW) {
     $s = $slide.Shapes.AddShape($type, (Pt $x), (Pt $y), (Pt $w), (Pt $h))
     if ($null -eq $fill) { $s.Fill.Visible = 0 } else { $s.Fill.ForeColor.RGB = $fill }
     if ($null -eq $line) { $s.Line.Visible = 0 } else { $s.Line.ForeColor.RGB = $line; $s.Line.Weight = $lineW }
-    $s.Shadow.Visible = 0
+    try { $s.Shadow.Visible = 0 } catch {}
     return $s
 }
 function Box($x, $y, $w, $h, $fill, $line) { Add-Shape 1 $x $y $w $h $fill $line 1 }
@@ -55,9 +58,8 @@ function Set-Text($s, $text, $size, $bold, $color, $align, $font) {
     $tr = $tf.TextRange
     $tr.Text = $text
     $tr.Font.Size = $size
-    $tr.Font.Bold = $(if ($bold) { -1 } else { 0 })
+    if ($bold) { $tr.Font.Bold = -1 } else { $tr.Font.Bold = 0 }
     $tr.Font.Name = $font
-    try { $tr.Font.NameFarEast = $font } catch {}
     $tr.Font.Color.RGB = $color
     $tr.ParagraphFormat.Alignment = $align
 }
@@ -69,23 +71,20 @@ function Add-Text($x, $y, $w, $h, $text, $size, $bold, $color, $align, $font) {
     $tr = $tb.TextFrame.TextRange
     $tr.Text = $text
     $tr.Font.Size = $size
-    $tr.Font.Bold = $(if ($bold) { -1 } else { 0 })
+    if ($bold) { $tr.Font.Bold = -1 } else { $tr.Font.Bold = 0 }
     $tr.Font.Name = $font
-    try { $tr.Font.NameFarEast = $font } catch {}
     $tr.Font.Color.RGB = $color
     $tr.ParagraphFormat.Alignment = $align
     return $tb
 }
 
-# top strip
 Box 0 0 13.333 0.1 $NAVY $null | Out-Null
 
-# header
 Add-Text 0.3 0.24 12.73 0.3 'ROOT CA CERTIFICATE & PRIVATE KEY - INVESTIGATION SUMMARY' 10.5 $true (RGB 127 168 204) 2 $MONO | Out-Null
 Add-Text 0.3 0.5 12.73 0.72 'ルートCA証明書・秘密鍵の取得対応 調査フローと現状結果' 27 $true $NAVY 2 $FONT | Out-Null
 Add-Text 0.3 1.22 12.73 0.4 '調査対象：vManageおよび構築用Windows端末におけるCA証明書と秘密鍵の探索' 13 $false $GRAY 2 $FONT | Out-Null
 $chip = RBox 11.35 0.28 1.55 0.42 $AMBERBG $null
-Set-Text $chip '● 対応中' 11.5 $true $AMBERTX 2 $FONT
+Set-Text $chip '対応中' 11.5 $true $AMBERTX 2 $FONT
 
 $cols = @(
     @{ Head = '1. vManage GUI からの取得'; Color = (RGB 46 117 182); Caption = 'ルートCA証明書の取得';
@@ -117,7 +116,7 @@ for ($i = 0; $i -lt 4; $i++) {
             Set-Text $t 'vshell: find / -name "*.key"' 10.5 $false (RGB 126 227 138) 1 $MONO
         }
         'gui' {
-            $w = RBox ($ax + 0.14) ($ay + 0.1) ($aw - 0.28) ($ah - 0.2) $WHITE $BORDER
+            RBox ($ax + 0.14) ($ay + 0.1) ($aw - 0.28) ($ah - 0.2) $WHITE $BORDER | Out-Null
             Box ($ax + 0.14) ($ay + 0.1) ($aw - 0.28) 0.24 (RGB 214 228 242) $null | Out-Null
             Add-Text ($ax + 0.72) ($ay + 0.12) ($aw - 0.8) 0.2 'vManage Web Dashboard' 7.5 $false $GRAY 1 $FONT | Out-Null
             Box ($ax + 0.23) ($ay + 0.42) 0.38 ($ah - 0.6) (RGB 234 241 248) $null | Out-Null
@@ -134,7 +133,7 @@ for ($i = 0; $i -lt 4; $i++) {
             Oval ($ax + $aw - 0.6) ($ay + 0.56) 0.4 0.4 $null (RGB 46 90 136) | Out-Null
         }
         'mmc' {
-            $w = RBox ($ax + 0.14) ($ay + 0.1) ($aw - 0.28) ($ah - 0.2) $WHITE $BORDER
+            RBox ($ax + 0.14) ($ay + 0.1) ($aw - 0.28) ($ah - 0.2) $WHITE $BORDER | Out-Null
             Box ($ax + 0.14) ($ay + 0.1) ($aw - 0.28) 0.24 (RGB 227 227 227) $null | Out-Null
             Add-Text ($ax + 0.24) ($ay + 0.13) ($aw - 0.48) 0.2 'Microsoft Management Console' 7 $false $GRAY 1 $MONO | Out-Null
             Box ($ax + 0.26) ($ay + 0.46) 0.72 0.12 (RGB 214 228 242) $null | Out-Null
@@ -149,11 +148,10 @@ for ($i = 0; $i -lt 4; $i++) {
     Set-Text $b $c.Badge 11 $true $c.BadgeTx 2 $FONT
     Add-Text ($x + 0.12) ($Y0 + 3.02) ($CW - 0.24) 0.6 $c.Desc 10 $false $GRAY 2 $FONT | Out-Null
     if ($i -lt 3) {
-        $ar = Add-Shape 52 ($x + $CW + 0.015) ($Y0 + 1.6) 0.24 0.3 (RGB 127 168 204) $null 1
+        Add-Shape 52 ($x + $CW + 0.015) ($Y0 + 1.6) 0.24 0.3 (RGB 127 168 204) $null 1 | Out-Null
     }
 }
 
-# result bar
 $BY = 5.72; $BH = 1.5
 RBox $X0 $BY 8.35 $BH $WHITE $BORDER | Out-Null
 $rh = RBox $X0 $BY 8.35 0.45 $NAVY $null
@@ -166,7 +164,6 @@ $keyc = Oval ($X0 + 4.5) ($BY + 0.66) 0.44 0.44 (RGB 253 240 213) $null
 Set-Text $keyc '?' 14 $true $GOLD 2 $FONT
 Add-Text ($X0 + 5.07) ($BY + 0.6) 3.1 0.85 "未取得・所在不明`n(No Key Found)" 13.5 $true $REDTX 1 $FONT | Out-Null
 
-# next action
 $NX = $X0 + 8.6
 RBox $NX $BY 4.13 $BH $LIGHT $BORDER | Out-Null
 $env = Oval ($NX + 0.2) ($BY + 0.18) 0.4 0.4 $WHITE $BORDER
@@ -174,7 +171,6 @@ Set-Text $env 'Mail' 8 $true (RGB 46 90 136) 2 $FONT
 Add-Text ($NX + 0.7) ($BY + 0.14) 3.3 0.4 '【次の対応】 構築担当者への確認' 12.5 $true $NAVY 1 $FONT | Out-Null
 Add-Text ($NX + 0.22) ($BY + 0.62) 3.75 0.85 "構築担当者への確認・ヒアリング実施`n「構築時の秘密鍵の保管場所・投入方法について確認中」" 11 $false $NAVY 1 $FONT | Out-Null
 
-# footer
 Box 0.3 7.18 12.73 0.02 (RGB 214 228 242) $null | Out-Null
 Add-Text 0.3 7.24 6.0 0.22 'ルートCA証明書・秘密鍵 取得対応 調査サマリ' 9 $false $LGRAY 1 $FONT | Out-Null
 Add-Text 10.33 7.24 2.7 0.22 '2026年12月10日' 9 $false $LGRAY 3 $FONT | Out-Null
@@ -184,3 +180,10 @@ $pres.SaveAs($out)
 $pres.Close()
 $pp.Quit()
 Write-Host "Saved: $out"
+
+} catch {
+    $msg = $_.Exception.Message + "`n" + $_.ScriptStackTrace
+    $msg | Out-File -FilePath $LogFile -Encoding UTF8
+    Write-Host "ERROR: $msg"
+    Write-Host "Error details saved to: $LogFile"
+}
