@@ -1,0 +1,201 @@
+' make-xml の使い方スライド生成マクロ
+' 使い方: PowerPointで Alt+F11 → 挿入 → 標準モジュール → このコードを貼り付け
+'         → F5 (BuildMakeXmlUsage を実行)
+' 実行すると新しいプレゼンテーションが作られ、デスクトップに
+' make-xml-usage.pptx として保存されます。
+
+Option Explicit
+
+Private Const NAVY As Long = 6579301      ' RGB(31,56,100)
+Private Const GRAY As Long = 5855577      ' RGB(89,89,89)
+Private Const LGRAY As Long = 10857610    ' RGB(138,149,165)
+Private Const BORDER As Long = 14733021   ' RGB(157,195,224)
+Private Const ARTBG As Long = 16580087    ' RGB(247,250,253)
+Private Const GREENBG As Long = 14876704  ' RGB(224,242,226)
+Private Const GREENTX As Long = 3430942   ' RGB(30,123,52)
+Private Const WHITE As Long = 16777215
+Private Const DARK As Long = 2105376      ' RGB(32,32,32)
+Private Const ORANGE As Long = 3043048    ' RGB(232,107,46)
+Private Const FONT As String = "Meiryo UI"
+Private Const MONO As String = "Consolas"
+
+Private sld As Slide
+
+Private Function Pt(ByVal inch As Single) As Single
+    Pt = inch * 72
+End Function
+
+Private Function AddShape(ByVal shpType As Long, ByVal x As Single, ByVal y As Single, _
+                          ByVal w As Single, ByVal h As Single, _
+                          ByVal fill As Long, ByVal line As Long) As Shape
+    Dim s As Shape
+    Set s = sld.Shapes.AddShape(shpType, Pt(x), Pt(y), Pt(w), Pt(h))
+    If fill < 0 Then
+        s.Fill.Visible = msoFalse
+    Else
+        s.Fill.ForeColor.RGB = fill
+    End If
+    If line < 0 Then
+        s.Line.Visible = msoFalse
+    Else
+        s.Line.ForeColor.RGB = line
+        s.Line.Weight = 1
+    End If
+    s.Shadow.Visible = msoFalse
+    Set AddShape = s
+End Function
+
+Private Function RBox(ByVal x As Single, ByVal y As Single, ByVal w As Single, ByVal h As Single, _
+                      ByVal fill As Long, ByVal line As Long) As Shape
+    Dim s As Shape
+    Set s = AddShape(msoShapeRoundedRectangle, x, y, w, h, fill, line)
+    On Error Resume Next
+    s.Adjustments.Item(1) = 0.06
+    On Error GoTo 0
+    Set RBox = s
+End Function
+
+Private Sub SetText(ByVal s As Shape, ByVal txt As String, ByVal size As Single, _
+                    ByVal bold As Boolean, ByVal color As Long, _
+                    ByVal align As Long, ByVal font As String)
+    With s.TextFrame
+        .WordWrap = msoTrue
+        .VerticalAnchor = msoAnchorMiddle
+        .MarginLeft = 4
+        .MarginRight = 4
+        .MarginTop = 0
+        .MarginBottom = 0
+        .TextRange.Text = txt
+        .TextRange.Font.size = size
+        .TextRange.Font.bold = bold
+        .TextRange.Font.Name = font
+        .TextRange.Font.NameFarEast = font
+        .TextRange.Font.color.RGB = color
+        .TextRange.ParagraphFormat.Alignment = align
+    End With
+End Sub
+
+Private Sub AddText(ByVal x As Single, ByVal y As Single, ByVal w As Single, ByVal h As Single, _
+                    ByVal txt As String, ByVal size As Single, ByVal bold As Boolean, _
+                    ByVal color As Long, ByVal align As Long, ByVal font As String)
+    Dim tb As Shape
+    Set tb = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, Pt(x), Pt(y), Pt(w), Pt(h))
+    With tb.TextFrame
+        .WordWrap = msoTrue
+        .MarginLeft = 3
+        .MarginRight = 3
+        .MarginTop = 0
+        .MarginBottom = 0
+        .TextRange.Text = txt
+        .TextRange.Font.size = size
+        .TextRange.Font.bold = bold
+        .TextRange.Font.Name = font
+        .TextRange.Font.NameFarEast = font
+        .TextRange.Font.color.RGB = color
+        .TextRange.ParagraphFormat.Alignment = align
+    End With
+End Sub
+
+Private Sub FileChip(ByVal x As Single, ByVal y As Single, ByVal w As Single, _
+                     ByVal label As String, ByVal chipBg As Long, ByVal chipTx As Long, _
+                     ByVal tag As String)
+    Dim t As Shape
+    RBox x, y, w, 0.46, WHITE, BORDER
+    Set t = RBox(x + 0.06, y + 0.09, 0.46, 0.27, chipBg, -1)
+    SetText t, tag, 8, True, chipTx, ppAlignCenter, FONT
+    AddText x + 0.58, y + 0.1, w - 0.62, 0.28, label, 10.5, True, DARK, ppAlignLeft, MONO
+End Sub
+
+Public Sub BuildMakeXmlUsage()
+    Dim pres As Presentation
+    Set pres = Presentations.Add
+    pres.PageSetup.SlideWidth = 960
+    pres.PageSetup.SlideHeight = 540
+    Set sld = pres.Slides.Add(1, ppLayoutBlank)
+    sld.Background.Fill.ForeColor.RGB = RGB(251, 252, 254)
+
+    AddShape msoShapeRectangle, 0, 0, 13.333, 0.1, NAVY, -1
+    AddText 0.3, 0.26, 12.73, 0.3, "HOW TO USE - MAKE-XML", 10.5, True, RGB(127, 168, 204), ppAlignCenter, MONO
+    AddText 0.3, 0.52, 12.73, 0.7, "make-xml の使い方", 29, True, NAVY, ppAlignCenter, FONT
+    AddText 0.3, 1.24, 12.73, 0.4, "コンソールログから unit2-config.xml を作って、ブラウザで確認する（4ステップ）", 13, False, GRAY, ppAlignCenter, FONT
+
+    Dim nums(1 To 4) As String, titles(1 To 4) As String, descs(1 To 4) As String
+    Dim colors(1 To 4) As Long, arts(1 To 4) As String
+    nums(1) = "1": titles(1) = "同じフォルダに置く": colors(1) = RGB(46, 117, 182): arts(1) = "folder"
+    descs(1) = "make-xml.bat と make-xml.ps1 は" & vbCrLf & "必ず同じフォルダに置く"
+    nums(2) = "2": titles(2) = "ログを落とす": colors(2) = RGB(46, 134, 171): arts(2) = "drop"
+    descs(2) = "コンソールログのファイルを" & vbCrLf & "make-xml.bat の上に落とす"
+    nums(3) = "3": titles(3) = "XMLができあがり": colors(3) = RGB(46, 149, 149): arts(3) = "xml"
+    descs(3) = "ログと同じフォルダに" & vbCrLf & "unit2-config.xml が作られる"
+    nums(4) = "4": titles(4) = "ブラウザで確認": colors(4) = RGB(53, 158, 143): arts(4) = "browser"
+    descs(4) = "XMLをブラウザで開いて" & vbCrLf & "ツリー表示になればOK"
+
+    Dim X0 As Single, Y0 As Single, CW As Single, CH As Single, GAP As Single
+    X0 = 0.3: Y0 = 1.82: CW = 2.98: CH = 4.15: GAP = 0.27
+
+    Dim i As Long, x As Single, ax As Single, ay As Single, aw As Single, ah As Single
+    Dim hd As Shape, t As Shape, ok As Shape, okb As Shape
+    Dim bx As Single, by As Single, bw As Single, bh As Single
+
+    For i = 1 To 4
+        x = X0 + (i - 1) * (CW + GAP)
+        RBox x, Y0, CW, CH, WHITE, BORDER
+        Set hd = RBox(x, Y0, CW, 0.56, colors(i), -1)
+        SetText hd, nums(i) & "  " & titles(i), 13.5, True, WHITE, ppAlignLeft, FONT
+        ax = x + 0.18: ay = Y0 + 0.74: aw = CW - 0.36: ah = 2.3
+        RBox ax, ay, aw, ah, ARTBG, -1
+        Select Case arts(i)
+            Case "folder"
+                AddShape msoShapeRectangle, ax + 0.2, ay + 0.35, 1, 0.7, RGB(255, 225, 138), RGB(217, 180, 74)
+                AddShape msoShapeRectangle, ax + 0.38, ay + 0.53, 1, 0.7, RGB(255, 236, 168), RGB(217, 180, 74)
+                AddText ax + 0.44, ay + 0.68, 0.9, 0.28, "フォルダ", 9.5, True, GRAY, ppAlignCenter, FONT
+                FileChip ax + 0.55, ay + 1.35, 1.95, "make-xml.bat", RGB(227, 227, 227), GRAY, "BAT"
+                FileChip ax + 0.55, ay + 0.78, 1.95, "make-xml.ps1", RGB(214, 228, 242), NAVY, "PS1"
+            Case "drop"
+                FileChip ax + 0.3, ay + 0.22, 1.95, "console.log", RGB(227, 227, 227), GRAY, "LOG"
+                AddShape msoShapeDownArrow, ax + 1.05, ay + 0.8, 0.36, 0.5, ORANGE, -1
+                RBox ax + 0.22, ay + 1.38, 2.11, 0.6, RGB(255, 241, 228), ORANGE
+                Set t = RBox(ax + 0.36, ay + 1.54, 0.46, 0.27, RGB(227, 227, 227), -1)
+                SetText t, "BAT", 8, True, GRAY, ppAlignCenter, FONT
+                AddText ax + 0.88, ay + 1.55, 1.35, 0.28, "make-xml.bat", 10.5, True, DARK, ppAlignLeft, MONO
+                AddText ax + 1.5, ay + 2, 1.1, 0.28, "ここへ落とす", 9.5, True, ORANGE, ppAlignLeft, FONT
+            Case "xml"
+                RBox ax + 0.3, ay + 0.35, aw - 0.6, 1.05, WHITE, BORDER
+                Set t = RBox(ax + 0.42, ay + 0.48, 0.55, 0.3, GREENBG, -1)
+                SetText t, "XML", 9.5, True, GREENTX, ppAlignCenter, FONT
+                AddText ax + 0.42, ay + 0.82, aw - 0.85, 0.32, "unit2-config.xml", 12.5, True, NAVY, ppAlignLeft, MONO
+                Set ok = AddShape(msoShapeOval, ax + aw - 0.78, ay + 1.5, 0.56, 0.56, RGB(53, 158, 143), -1)
+                SetText ok, "OK", 11, True, WHITE, ppAlignCenter, FONT
+                AddText ax + 0.3, ay + 1.62, 1.6, 0.3, "完成！", 13, True, GREENTX, ppAlignLeft, FONT
+            Case "browser"
+                bx = ax + 0.12: by = ay + 0.15: bw = aw - 0.24: bh = ah - 0.3
+                RBox bx, by, bw, bh, WHITE, BORDER
+                AddShape msoShapeRectangle, bx, by, bw, 0.3, RGB(214, 228, 242), -1
+                AddShape msoShapeOval, bx + 0.09, by + 0.1, 0.08, 0.08, RGB(255, 95, 87), -1
+                AddShape msoShapeOval, bx + 0.24, by + 0.1, 0.08, 0.08, RGB(254, 188, 46), -1
+                AddShape msoShapeOval, bx + 0.39, by + 0.1, 0.08, 0.08, RGB(40, 200, 64), -1
+                AddText bx + 0.62, by + 0.07, bw - 0.7, 0.2, "unit2-config.xml", 7.5, False, GRAY, ppAlignLeft, MONO
+                AddText bx + 0.12, by + 0.42, bw - 0.2, 1.2, _
+                    "- <config version=""11.1"">" & vbCrLf & _
+                    "   - <devices>" & vbCrLf & _
+                    "      - <entry name=""..."">" & vbCrLf & _
+                    "         <deviceconfig>" & vbCrLf & _
+                    "         ...", 8.5, False, RGB(46, 117, 182), ppAlignLeft, MONO
+                Set okb = RBox(bx + 0.55, by + bh - 0.42, bw - 1.1, 0.32, GREENBG, -1)
+                SetText okb, "ツリー表示 = OK", 9.5, True, GREENTX, ppAlignCenter, FONT
+        End Select
+        AddText x + 0.12, Y0 + 3.22, CW - 0.24, 0.85, descs(i), 11, False, GRAY, ppAlignCenter, FONT
+        If i < 4 Then
+            AddShape msoShapeChevron, x + CW + 0.015, Y0 + 1.9, 0.24, 0.32, RGB(127, 168, 204), -1
+        End If
+    Next i
+
+    Dim note As Shape
+    Set note = RBox(0.3, 6.22, 12.73, 0.66, NAVY, -1)
+    SetText note, "注意：入力ログのファイル名はなんでもOK。出力される名前は unit2-config.xml で固定。エラー表示が出たらXMLが壊れている。", 12, False, WHITE, ppAlignLeft, FONT
+    AddText 0.3, 7.02, 6, 0.22, "make-xml 使い方", 9, False, LGRAY, ppAlignLeft, FONT
+    AddText 10.33, 7.02, 2.7, 0.22, "2026年12月10日", 9, False, LGRAY, ppAlignRight, FONT
+
+    pres.SaveAs Environ$("USERPROFILE") & "\Desktop\make-xml-usage.pptx"
+    MsgBox "完成しました（デスクトップに make-xml-usage.pptx）"
+End Sub
