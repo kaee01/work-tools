@@ -1,0 +1,28 @@
+************************************************************
+USER AND PW 変更履歴
+************************************************************
+
+example-hostname-1# request nms configuration-db update-admin-user
+configuration-db
+Enter current user name:neo4j
+Enter current user password:********
+Enter new user name:admin
+Enter new user password:********
+WARNING: sun.reflect.Reflection.getCallerClass is not supported. This will impact performance.
+Successfully updated configuration database admin user(this is service node, please repeat same operation on all service/data nodes)
+Successfully restarted vManage Device Data Collector
+
+************************************************************
+
+example-hostname-2# request nms configuration-db update-admin-user
+configuration-db
+Enter current user name:neo4j
+Enter current user password:********
+Enter new user name:admin
+Enter new user password:********
+WARNING: sun.reflect.Reflection.getCallerClass is not supported. This will impact performance.
+Successfully updated configuration database admin user(this is service node, please repeat same operation on all service/data nodes)
+Successfully restarted vManage Device Data Collector
+Successfully restarted NMS application server
+Successfully restarted NMS data collection agent
+example-hostname-2#
