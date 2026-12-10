@@ -1,0 +1,96 @@
+; ============================================================
+; 旧2号機 コンフィグ取得マクロ (PA-440 / PAN-OS 11.1)
+; これ1枚で完了: ログ取得 -> 保存名入力 (日付は自動) -> XML作成
+; 使い方: Tera Term で旧2号機にコンソール接続した状態で実行
+; 保存先: C:\PA-Logs\ (無ければ自動作成)
+; ※ パスワードはファイルに保存されません (実行時に入力)
+; ※ 変換用の一時スクリプトはマクロが自動で作って消します
+; ============================================================
+
+; ---- 設定 (環境に合わせて変更) ----
+LOGDIR = 'C:\PA-Logs'
+
+; ---- ログイン ----
+timeout = 15
+sendln ''
+mpause 500
+wait 'login:' '>'
+if result = 1 then
+    inputbox 'ユーザー名を入力してください' 'ログイン' 'admin'
+    username = inputstr
+    passwordbox 'パスワードを入力してください' 'ログイン'
+    userpass = inputstr
+    sendln username
+    wait 'Password:'
+    sendln userpass
+    wait '>'
+endif
+if result = 0 then
+    messagebox 'ログインまたはプロンプト確認ができませんでした' 'エラー'
+    end
+endif
+
+; ---- ログ保存の準備 ----
+timeout = 600
+foldersearch LOGDIR
+if result = 0 then
+    foldercreate LOGDIR
+endif
+getdate datestr '%Y%m%d_%H%M%S'
+sprintf2 logfile '%s\unit2-console_%s.log' LOGDIR datestr
+logopen logfile 0 0
+
+; ---- コマンド実行 ----
+sendln 'set cli pager off'
+pause 2
+sendln 'show config running'
+wait '</config>'
+if result = 0 then
+    logclose
+    messagebox 'タイムアウトしました。ログが不完全な可能性があります' '警告'
+    end
+endif
+
+; ---- ログ終了 ----
+pause 3
+logclose
+
+; ---- 保存名の入力 (日付は自動) ----
+inputbox '保存するファイル名を入力してください（日付は自動で付きます）' '保存名' 'unit2-config'
+savename = inputstr
+strcompare savename ''
+if result = 0 then
+    savename = 'unit2-config'
+endif
+getdate today '%Y%m%d'
+sprintf2 outname '%s_%s.xml' savename today
+sprintf2 outpath '%s\%s' LOGDIR outname
+
+; ---- 変換用スクリプトを一時作成 ----
+sprintf2 tmps1 '%s\make-xml-tmp.ps1' LOGDIR
+filecreate fh tmps1
+filewriteln fh 'param([string]$LogPath,[string]$OutPath)'
+filewriteln fh '$t = Get-Content -Raw $LogPath'
+filewriteln fh '$i = $t.IndexOf("<config")'
+filewriteln fh '$j = $t.IndexOf("</config>")'
+filewriteln fh 'if ($i -lt 0 -or $j -lt 0) { exit 1 }'
+filewriteln fh '$x = $t.Substring($i, $j + 9 - $i)'
+filewriteln fh '$x = $x -replace "(?m)^.*--More--.*(\r\n|\n)", ""'
+filewriteln fh '$x = ($x -replace "\r\n", "`n") -replace "\n", "`r`n"'
+filewriteln fh 'try { [xml]$x | Out-Null } catch { exit 1 }'
+filewriteln fh '[IO.File]::WriteAllText($OutPath, $x + "`r`n", (New-Object Text.UTF8Encoding($false)))'
+filewriteln fh 'exit 0'
+fileclose fh
+
+; ---- XML変換 ----
+sprintf2 cmd 'powershell -NoProfile -ExecutionPolicy Bypass -File "%s" "%s" "%s"' tmps1 logfile outpath
+exec cmd 'show' 1
+convresult = result
+filedelete tmps1
+if convresult = 0 then
+    sprintf2 msg '完了しました。%s に %s ができています' LOGDIR outname
+    messagebox msg '完了'
+else
+    messagebox 'ログ取得は完了しましたが、XML変換でエラーになりました' '警告'
+endif
+end
