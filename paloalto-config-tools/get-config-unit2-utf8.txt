@@ -16,7 +16,7 @@ sendln ''
 mpause 500
 wait 'login:' '>'
 if result = 1 then
-    inputbox 'ユーザー名を入力してください' 'ログイン' 'admin'
+    inputbox 'ユーザー名を入力してください' 'ログイン' ''
     username = inputstr
     passwordbox 'パスワードを入力してください' 'ログイン'
     userpass = inputstr
@@ -31,7 +31,7 @@ if result = 0 then
 endif
 
 ; ---- ログ保存の準備 ----
-timeout = 600
+timeout = 1800
 foldersearch LOGDIR
 if result = 0 then
     foldercreate LOGDIR
@@ -43,8 +43,10 @@ logopen logfile 0 0
 ; ---- コマンド実行 ----
 sendln 'set cli pager off'
 pause 2
+sendln 'set cli op-command-xml-output on'
+pause 2
 sendln 'show config running'
-wait '</config>'
+wait '</result>'
 if result = 0 then
     logclose
     messagebox 'タイムアウトしました。ログが不完全な可能性があります' '警告'
@@ -72,14 +74,15 @@ filecreate fh tmps1
 filewriteln fh 'param([string]$LogPath,[string]$OutPath)'
 filewriteln fh '$t = Get-Content -Raw $LogPath'
 filewriteln fh '$i = $t.IndexOf("<config")'
-filewriteln fh '$j = $t.IndexOf("</config>")'
+filewriteln fh '$j = $t.LastIndexOf("</config>")'
 filewriteln fh 'if ($i -lt 0 -or $j -lt 0) { exit 1 }'
 filewriteln fh '$x = $t.Substring($i, $j + 9 - $i)'
 filewriteln fh '$x = $x -replace "(?m)^.*--More--.*(\r\n|\n)", ""'
 filewriteln fh '$x = ($x -replace "\r\n", "`n") -replace "\n", "`r`n"'
-filewriteln fh 'try { [xml]$x | Out-Null } catch { exit 1 }'
+filewriteln fh '$valid = $true'
+filewriteln fh 'try { [xml]$x | Out-Null } catch { $valid = $false }'
 filewriteln fh '[IO.File]::WriteAllText($OutPath, $x + "`r`n", (New-Object Text.UTF8Encoding($false)))'
-filewriteln fh 'exit 0'
+filewriteln fh 'if ($valid) { exit 0 } else { exit 2 }'
 fileclose fh
 
 ; ---- XML変換 ----
@@ -90,6 +93,9 @@ filedelete tmps1
 if convresult = 0 then
     sprintf2 msg '完了しました。%s に %s ができています' LOGDIR outname
     messagebox msg '完了'
+elseif convresult = 2 then
+    sprintf2 msg 'XMLは作成しましたが検証NGです。%s の %s をブラウザで開き、ツリー表示になるか確認してください' LOGDIR outname
+    messagebox msg '警告'
 else
     messagebox 'ログ取得は完了しましたが、XML変換でエラーになりました' '警告'
 endif
