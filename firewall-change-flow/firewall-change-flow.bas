@@ -59,7 +59,7 @@ Public Sub CreateFwChangeFlowSlide()
     DrawStep4 sld, cx(4)
 
     AddText sld, 40, 498, 880, 22, _
-        "※この資料は、半永久的に使えるように作成しています。", _
+        "※この資料は、属人化しないために作成しています。", _
         11, True, mMuted, ppAlignCenter
 End Sub
 
@@ -72,11 +72,12 @@ Private Sub DrawStep1(ByVal sld As Slide, ByVal cx As Single)
     AddCard sld, cx, 1, "要件表に" & vbCrLf & "列を追加する"
     AddText sld, cx + 12, 166, 188, 20, "各社からの依頼が「要件表」", _
         10.5, True, mInk, ppAlignLeft
-    AddText sld, cx + 12, 190, 188, 50, _
-        "IPv4の列にIPアドレスが記載されている。私だったら、その横に列を追加する。", _
+    AddText sld, cx + 12, 190, 188, 66, _
+        "IPv4の列にIPアドレスが記載されている。私だったら、その横に列を追加する。" & vbCrLf & _
+        "＜追記するもの＞" & vbCrLf & "・IPv4、IPv6、サービスオブジェクト", _
         10, False, mInk, ppAlignLeft
 
-    Set tblShape = sld.Shapes.AddTable(5, 3, cx + 12, 246, 188, 148)
+    Set tblShape = sld.Shapes.AddTable(5, 3, cx + 12, 262, 188, 148)
     Set tbl = tblShape.Table
     tbl.FirstRow = False
     tbl.HorizBanding = False
@@ -144,7 +145,7 @@ Private Sub DrawStep2(ByVal sld As Slide, ByVal cx As Single)
     Dim shp As Shape
 
     AddCard sld, cx, 2, "IPを検索して" & vbCrLf & "オブジェクトを記入"
-    AddText sld, cx + 12, 166, 188, 20, "FW変更管理表で Ctrl＋F 検索", _
+    AddText sld, cx + 12, 166, 188, 20, "FW設定資料で Ctrl＋F 検索", _
         10.5, True, mInk, ppAlignLeft
     AddText sld, cx + 12, 190, 188, 78, _
         "IPアドレスを検索し、アドレスオブジェクトを見つけて、要件表の追加した列に記載する。" & _
@@ -167,16 +168,16 @@ Private Sub DrawStep2(ByVal sld As Slide, ByVal cx As Single)
     Set shp = AddBox(sld, msoShapeFoldedCorner, cx + 132, 274, 40, 50, _
         mLightTeal, mAccent, 1.5)
     SetShapeText shp, "×", 24, True, mAccent
-    AddText sld, cx + 122, 328, 60, 32, "FW変更" & vbCrLf & "管理表", _
+    AddText sld, cx + 116, 328, 72, 20, "FW設定資料", _
         9.5, True, mInk, ppAlignCenter
 
     Set shp = AddBox(sld, msoShapeOval, cx + 12, 420, 17, 17, mAccent, -1, 0)
-    SetShapeText shp, "✓", 10, True, mWhite
+    SetShapeText shp, "?", 10, True, mWhite
     AddText sld, cx + 36, 419, 164, 20, "見つかったら記入する", _
         10.5, True, mInk, ppAlignLeft
     Set shp = AddBox(sld, msoShapeOval, cx + 12, 448, 17, 17, mMuted, -1, 0)
     SetShapeText shp, "→", 10, True, mWhite
-    AddText sld, cx + 36, 447, 164, 20, "全部埋めるまで繰り返す", _
+    AddText sld, cx + 36, 446, 164, 36, "見つからなければFW変更管理表へ新規で記載する", _
         10.5, True, mInk, ppAlignLeft
 End Sub
 
@@ -187,7 +188,7 @@ Private Sub DrawStep3(ByVal sld As Slide, ByVal cx As Single)
 
     AddCard sld, cx, 3, "載っていないものは" & vbCrLf & "「新規」で作成"
     AddText sld, cx + 12, 166, 188, 36, _
-        "FW設定資料に載っていないアドレスオブジェクトがある", _
+        "FW変更管理表に載っていないアドレスオブジェクトがある", _
         10.5, True, mInk, ppAlignLeft
     AddText sld, cx + 12, 206, 188, 38, _
         "それを、FW変更管理表で区分を「新規」として作成する。", _
@@ -212,7 +213,7 @@ Private Sub DrawStep3(ByVal sld As Slide, ByVal cx As Single)
 
     AddText sld, cx + 12, 392, 188, 72, _
         "・命名規則は別資料にある" & vbCrLf & _
-        "・資料の場所が分からなければ、その時のリーダーに確認する", _
+        "・資料の場所が分からなければ、その時のリーダーや有識者に確認する", _
         10.5, True, mInk, ppAlignLeft
 End Sub
 
@@ -223,12 +224,12 @@ Private Sub DrawStep4(ByVal sld As Slide, ByVal cx As Single)
     Dim items(1 To 3) As String
     Dim chips(1 To 4) As String
 
-    AddCard sld, cx, 4, "レビューを受け、" & vbCrLf & "OKでコンフィグ作成"
+    AddCard sld, cx, 4, "上位会社からレビューを受け、" & vbCrLf & "OKでコンフィグ作成", 11
     AddText sld, cx + 12, 166, 188, 36, _
         "FW変更管理表を作成したら、上位会社にレビューしてもらう", _
         10.5, True, mInk, ppAlignLeft
 
-    icons(1) = "表": icons(2) = "見": icons(3) = "✓"
+    icons(1) = "表": icons(2) = "見": icons(3) = "?"
     items(1) = "FW変更管理表を作成する"
     items(2) = "上位会社にレビューしてもらう"
     items(3) = "OKなら、コンフィグを作成する"
@@ -252,7 +253,8 @@ Private Sub DrawStep4(ByVal sld As Slide, ByVal cx As Single)
 End Sub
 
 Private Sub AddCard(ByVal sld As Slide, ByVal cx As Single, _
-    ByVal stepNo As Long, ByVal title As String)
+    ByVal stepNo As Long, ByVal title As String, _
+    Optional ByVal titleSize As Single = 14)
     Dim badge As Shape
 
     AddBox sld, msoShapeRoundedRectangle, cx, 102, 212, 384, _
@@ -261,8 +263,8 @@ Private Sub AddCard(ByVal sld As Slide, ByVal cx As Single, _
         mPrimary, -1, 0)
     SetShapeText badge, "Step" & vbCrLf & CStr(stepNo), 17, True, mWhite
     badge.TextFrame.TextRange.Paragraphs(1).Font.Size = 8.5
-    AddText sld, cx + 56, 114, 146, 44, title, _
-        14, True, mInk, ppAlignLeft
+    AddText sld, cx + 56, 114, 152, 44, title, _
+        titleSize, True, mInk, ppAlignLeft
 End Sub
 
 Private Sub AddCallout(ByVal sld As Slide, ByVal x As Single, _
