@@ -108,21 +108,21 @@ Private Sub SetCell(ByVal tbl As Table, ByVal r As Long, ByVal c As Long, _
     ByVal foreColor As Long, ByVal fillColor As Long)
     Dim cel As Cell
     Set cel = tbl.Cell(r, c)
-    cel.Fill.Solid
-    cel.Fill.ForeColor.RGB = fillColor
-    cel.MarginLeft = 1: cel.MarginRight = 1
-    cel.MarginTop = 1: cel.MarginBottom = 1
-    cel.VerticalAnchor = msoAnchorMiddle
+    ' PowerPointのCellにFill/Margin/VerticalAnchorは無い（BordersとShapeのみ）。
+    ' 塗りは cel.Shape.Fill、余白と縦位置は cel.Shape.TextFrame 経由で設定する。
+    cel.Shape.Fill.Solid
+    cel.Shape.Fill.ForeColor.RGB = fillColor
     With cel.Shape.TextFrame
-        .WordWrap = msoTrue
-        .AutoSize = ppAutoSizeNone
+        .MarginLeft = 1: .MarginRight = 1
+        .MarginTop = 1: .MarginBottom = 1
+        .VerticalAnchor = msoAnchorMiddle
         .TextRange.Text = txt
         .TextRange.ParagraphFormat.Alignment = ppAlignCenter
         With .TextRange.Font
             .Name = "Yu Gothic UI"
             .NameFarEast = "Yu Gothic UI"
             .Size = fontSize
-            .Bold = isBold
+            .Bold = IIf(isBold, msoTrue, msoFalse)
             .Color.RGB = foreColor
         End With
     End With
@@ -332,7 +332,7 @@ Private Function AddText(ByVal sld As Slide, ByVal x As Single, _
             .Name = "Yu Gothic UI"
             .NameFarEast = "Yu Gothic UI"
             .Size = fontSize
-            .Bold = isBold
+            .Bold = IIf(isBold, msoTrue, msoFalse)
             .Color.RGB = foreColor
         End With
     End With
@@ -355,7 +355,7 @@ Private Sub SetShapeText(ByVal shp As Shape, ByVal txt As String, _
             .Name = "Yu Gothic UI"
             .NameFarEast = "Yu Gothic UI"
             .Size = fontSize
-            .Bold = isBold
+            .Bold = IIf(isBold, msoTrue, msoFalse)
             .Color.RGB = foreColor
         End With
     End With
