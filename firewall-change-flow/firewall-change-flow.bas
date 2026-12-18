@@ -79,7 +79,7 @@ Private Sub DrawStep1(ByVal sld As Slide, ByVal cx As Single)
     Set tblShape = sld.Shapes.AddTable(5, 3, cx + 12, 246, 188, 148)
     Set tbl = tblShape.Table
     tbl.FirstRow = False
-    tbl.HorzBanding = False
+    tbl.HorizBanding = False
     tbl.Columns(1).Width = 52
     tbl.Columns(2).Width = 76
     tbl.Columns(3).Width = 60
