@@ -41,10 +41,10 @@ Public Sub CreateFwChangeFlowSlide()
     Set sld = pres.Slides.Add(1, ppLayoutBlank)
     AddBox sld, msoShapeRectangle, 0, 0, 960, 540, mBg, -1, 0
 
-    AddText sld, 40, 16, 880, 44, "FW変更管理表を作ってと言われたら", _
-        28, True, mTitle, ppAlignCenter
+    AddText sld, 40, 16, 880, 44, "ファイアウォール変更管理表を作ってと言われたら", _
+        24, True, mTitle, ppAlignCenter
     AddText sld, 40, 62, 880, 24, _
-        "作り方・考え方 ― 要件表から上位会社レビューまで（今回はここまで）", _
+        "作り方と考え方 ― 要件表から上位会社レビューまで（今回はここまで）", _
         13, True, mPrimary, ppAlignCenter
 
     cx(1) = 23: cx(2) = 257: cx(3) = 491: cx(4) = 725
@@ -59,7 +59,7 @@ Public Sub CreateFwChangeFlowSlide()
     DrawStep4 sld, cx(4)
 
     AddText sld, 40, 498, 880, 22, _
-        "※この資料は、属人化しないために作成しています。", _
+        "※この資料は、半永久的に使えるように作成しています。", _
         11, True, mMuted, ppAlignCenter
 End Sub
 
@@ -73,8 +73,7 @@ Private Sub DrawStep1(ByVal sld As Slide, ByVal cx As Single)
     AddText sld, cx + 12, 166, 188, 20, "各社からの依頼が「要件表」", _
         10.5, True, mInk, ppAlignLeft
     AddText sld, cx + 12, 190, 188, 66, _
-        "IPv4の列にIPアドレスが記載されている。私だったら、その横に列を追加する。" & vbCrLf & _
-        "＜追記するもの＞" & vbCrLf & "・IPv4、IPv6、サービスオブジェクト", _
+        "IPv4の列の横に列を追加し、列名を「IPv4 address object」と記載する。", _
         10, False, mInk, ppAlignLeft
 
     Set tblShape = sld.Shapes.AddTable(5, 3, cx + 12, 262, 188, 148)
@@ -90,8 +89,8 @@ Private Sub DrawStep1(ByVal sld As Slide, ByVal cx As Single)
     Next r
 
     head(1) = "IPv4"
-    head(2) = "アドレス" & vbCrLf & "オブジェクト" & vbCrLf & "（追加）"
-    head(3) = "サービス" & vbCrLf & "オブジェクト"
+    head(2) = "IPv4 address" & vbCrLf & "object（追加）"
+    head(3) = "サービス"
     For c = 1 To 3
         SetCell tbl, 1, c, head(c), 7.5, True, mInk, mLight
     Next c
@@ -148,8 +147,8 @@ Private Sub DrawStep2(ByVal sld As Slide, ByVal cx As Single)
     AddText sld, cx + 12, 166, 188, 20, "FW設定資料で Ctrl＋F 検索", _
         10.5, True, mInk, ppAlignLeft
     AddText sld, cx + 12, 190, 188, 78, _
-        "IPアドレスを検索し、アドレスオブジェクトを見つけて、要件表の追加した列に記載する。" & _
-        "サービスオブジェクトも記載する。", _
+        "あれば、アドレスオブジェクトを要件表の追加した列に記載する。" & _
+        "書くのはIPv4／IPv6（あれば）のアドレスオブジェクトとサービス。列を追加して、全部埋める。", _
         10, False, mInk, ppAlignLeft
 
     Set shp = AddBox(sld, msoShapeRoundedRectangle, cx + 12, 282, 74, 26, _
@@ -167,17 +166,17 @@ Private Sub DrawStep2(ByVal sld As Slide, ByVal cx As Single)
 
     Set shp = AddBox(sld, msoShapeFoldedCorner, cx + 132, 274, 40, 50, _
         mLightTeal, mAccent, 1.5)
-    SetShapeText shp, "×", 24, True, mAccent
+    SetShapeText shp, "探", 18, True, mAccent
     AddText sld, cx + 116, 328, 72, 20, "FW設定資料", _
         9.5, True, mInk, ppAlignCenter
 
     Set shp = AddBox(sld, msoShapeOval, cx + 12, 420, 17, 17, mAccent, -1, 0)
-    SetShapeText shp, "?", 10, True, mWhite
-    AddText sld, cx + 36, 419, 164, 20, "見つかったら記入する", _
+    SetShapeText shp, "○", 10, True, mWhite
+    AddText sld, cx + 36, 419, 164, 20, "あるもの：記入する", _
         10.5, True, mInk, ppAlignLeft
     Set shp = AddBox(sld, msoShapeOval, cx + 12, 448, 17, 17, mMuted, -1, 0)
     SetShapeText shp, "→", 10, True, mWhite
-    AddText sld, cx + 36, 446, 164, 36, "見つからなければFW変更管理表へ新規で記載する", _
+    AddText sld, cx + 36, 446, 164, 36, "ないもの：新規作成へ区別する", _
         10.5, True, mInk, ppAlignLeft
 End Sub
 
@@ -188,10 +187,10 @@ Private Sub DrawStep3(ByVal sld As Slide, ByVal cx As Single)
 
     AddCard sld, cx, 3, "載っていないものは" & vbCrLf & "「新規」で作成"
     AddText sld, cx + 12, 166, 188, 36, _
-        "FW変更管理表に載っていないアドレスオブジェクトがある", _
+        "FW設定資料にないものがある", _
         10.5, True, mInk, ppAlignLeft
     AddText sld, cx + 12, 206, 188, 38, _
-        "それを、FW変更管理表で区分を「新規」として作成する。", _
+        "それは、FW変更管理表で区分を「新規」にして作成する。", _
         10, False, mInk, ppAlignLeft
 
     gx = cx + 12: gy = 250
@@ -213,7 +212,7 @@ Private Sub DrawStep3(ByVal sld As Slide, ByVal cx As Single)
 
     AddText sld, cx + 12, 392, 188, 72, _
         "・命名規則は別資料にある" & vbCrLf & _
-        "・資料の場所が分からなければ、その時のリーダーや有識者に確認する", _
+        "・資料の場所がわからなければ、その時のリーダーに確認する", _
         10.5, True, mInk, ppAlignLeft
 End Sub
 
@@ -224,24 +223,28 @@ Private Sub DrawStep4(ByVal sld As Slide, ByVal cx As Single)
     Dim items(1 To 3) As String
     Dim chips(1 To 4) As String
 
-    AddCard sld, cx, 4, "上位会社からレビューを受け、" & vbCrLf & "OKでコンフィグ作成", 11
+    AddCard sld, cx, 4, "新規分を抽出して" & vbCrLf & "レビューを受ける"
     AddText sld, cx + 12, 166, 188, 36, _
-        "FW変更管理表を作成したら、上位会社にレビューしてもらう", _
+        "FW変更管理表を作成したら、上位会社にレビューしていただく", _
         10.5, True, mInk, ppAlignLeft
 
     icons(1) = "表": icons(2) = "見": icons(3) = "?"
-    items(1) = "FW変更管理表を作成する"
-    items(2) = "上位会社にレビューしてもらう"
+    items(1) = "新規で作成するアドレスオブジェクト、アドレスオブジェクトグループ、サービス、サービスオブジェクトを抽出する"
+    items(2) = "抽出したものを上位会社にレビューしていただく"
     items(3) = "OKなら、コンフィグを作成する"
+    Dim itemY(1 To 3) As Single
+    Dim itemH(1 To 3) As Single
+    itemY(1) = 212: itemY(2) = 292: itemY(3) = 340
+    itemH(1) = 76: itemH(2) = 44: itemH(3) = 34
     For i = 1 To 3
         Set shp = AddBox(sld, msoShapeRoundedRectangle, _
-            cx + 12, 216 + (i - 1) * 42, 20, 20, mLight, mPrimary, 1)
+            cx + 12, itemY(i) + 2, 20, 20, mLight, mPrimary, 1)
         SetShapeText shp, icons(i), 10, True, mPrimary
-        AddText sld, cx + 40, 214 + (i - 1) * 42, 160, 34, items(i), _
+        AddText sld, cx + 40, itemY(i), 160, itemH(i), items(i), _
             10.5, True, mInk, ppAlignLeft
     Next i
 
-    chips(1) = "管理表": chips(2) = "レビュー"
+    chips(1) = "抽出": chips(2) = "レビュー"
     chips(3) = "OK": chips(4) = "コンフィグ"
     For i = 1 To 4
         Set shp = AddBox(sld, msoShapeRoundedRectangle, _
