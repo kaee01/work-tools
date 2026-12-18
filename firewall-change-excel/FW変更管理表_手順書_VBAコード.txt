@@ -1,0 +1,62 @@
+Sub MakeGuide()
+    Dim ws As Worksheet
+    Dim d(0 To 11) As Variant
+    Dim r As Long
+    Dim c As Long
+    Set ws = ThisWorkbook.Worksheets.Add
+    Application.DisplayAlerts = False
+    On Error Resume Next
+    ThisWorkbook.Worksheets("FW変更管理表_手順").Delete
+    On Error GoTo 0
+    Application.DisplayAlerts = True
+    ws.Name = "FW変更管理表_手順"
+    ws.Columns("A").ColumnWidth = 28
+    ws.Columns("B").ColumnWidth = 8
+    ws.Columns("C").ColumnWidth = 10
+    ws.Columns("D").ColumnWidth = 32
+    ws.Columns("E").ColumnWidth = 70
+    ws.Columns("F").ColumnWidth = 38
+    ws.Range("A1:F1").Merge
+    ws.Range("A1").Value = "ファイアウォール変更管理表を作ってと言われたら"
+    ws.Range("A1").Font.Size = 16
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A2:F2").Merge
+    ws.Range("A2").Value = "作り方と考え方 ― 要件表から上位会社レビューまで（今回はここまで）"
+    ws.Range("A3:F3").Merge
+    ws.Range("A3").Value = "目的: 各社からいただいた要件表をもとに、FW変更管理表を作成し、上位会社にレビューしていただくまでの手順と考え方をまとめたものです。"
+    ws.Range("A3").WrapText = True
+    ws.Range("A4:F4").Merge
+    ws.Range("A4").Value = "対象範囲: 要件表への列追加、FW設定資料での検索と記入、載っていないものの「新規」作成、上位会社レビューまでです。コンフィグ作成はレビューでOKが出てから行います（今回はここまで）。"
+    ws.Range("A4").WrapText = True
+    ws.Range("A5:F5").Merge
+    ws.Range("A5").Value = "必要な資料: 要件表（各社からの依頼）、FW設定資料、FW変更管理表、命名規則の別資料。"
+    ws.Range("A5").WrapText = True
+    ws.Range("A6:F6").Merge
+    ws.Range("A6").Value = "考え方: まずオブジェクトを書く欄を作り、既にあるものとないものを区別してから、ないものだけを「新規」で作成します。この資料は、半永久的に使えるように、属人化しないために作成しています。"
+    ws.Range("A6").WrapText = True
+    d(0) = Array("フェーズ", "項番", "区分", "作業項目", "作業内容", "備考")
+    d(1) = Array("STEP1 要件表に列を追加する", "1-1", "確認", "要件表を確認する", "各社からいただいた依頼が「要件表」です。要件表のIPv4の列にIPアドレスが記載されていることを確認します。", "要件表が作業の出発点です。")
+    d(2) = Array("STEP1 要件表に列を追加する", "1-2", "作業", "「IPv4 address object」列を追加する", "要件表のIPv4の列の横に列を追加し、列名を「IPv4 address object」と記載します。", "私だったら、IPv4の列の横に列を追加します。")
+    d(3) = Array("STEP1 要件表に列を追加する", "1-3", "作業", "IPv6とサービスの列も追加する", "あわせて、IPv6のアドレスオブジェクト（あれば）と、サービスを書く列も追加します。追記するものは、IPv4、IPv6、サービスオブジェクトです。", "まず、オブジェクトを書く欄を作ることが出発点です。")
+    d(4) = Array("STEP2 IPを検索してオブジェクトを記入する", "2-1", "作業", "FW設定資料でIPアドレスを検索する", "FW設定資料を見て、Ctrl＋FでIPアドレスを検索します。要件表のIPアドレスを1件ずつ検索します。", "")
+    d(5) = Array("STEP2 IPを検索してオブジェクトを記入する", "2-2", "作業", "見つかったオブジェクトを記入する", "見つかったら、アドレスオブジェクトを要件表の追加した列に記載します。その時に書くのは、IPv4のアドレスオブジェクト、IPv6のアドレスオブジェクト（あれば）、サービスの3つです。サービスオブジェクトも記載します。", "見つかったら記入します。")
+    d(6) = Array("STEP2 IPを検索してオブジェクトを記入する", "2-3", "確認", "全部埋めて、あるものとないものを区別する", "追加した列を全部埋めて、FW設定資料にあるものとないものを区別します。見つからなければ、STEP3でFW変更管理表へ「新規」として記載します。", "空欄のまま残さないことが大事です。")
+    d(7) = Array("STEP3 載っていないものは「新規」で作成する", "3-1", "作業", "区分を「新規」にして作成する", "アドレスオブジェクトがFW設定資料に載っていないものは、FW変更管理表で区分を「新規」にして作成します。", "FW変更管理表に載っていないアドレスオブジェクトがある場合は、その分を作成します。")
+    d(8) = Array("STEP3 載っていないものは「新規」で作成する", "3-2", "確認", "命名規則を確認する", "命名規則は別資料にあります。資料の場所がわからなければ、その時のリーダーや有識者に確認してください。", "命名規則を自己判断で決めないでください。")
+    d(9) = Array("STEP4 上位会社レビューを受ける", "4-1", "作業", "上位会社にレビューを依頼する", "FW変更管理表を作成したら、上位会社にレビューをしていただきます。", "")
+    d(10) = Array("STEP4 上位会社レビューを受ける", "4-2", "作業", "レビュー対象を抽出する", "レビューしていただくのは、FW変更管理表で新規で作成するアドレスオブジェクト、アドレスオブジェクトグループ、サービス、サービスオブジェクトを抽出したものです。", "新規で作成するものだけを抽出します。")
+    d(11) = Array("STEP4 上位会社レビューを受ける", "4-3", "確認", "OKならコンフィグを作成する", "レビューでOKならコンフィグを作成します。今回はここまでです。", "OKが出る前にコンフィグを作成しないでください。")
+    For r = 0 To 11
+        For c = 0 To 5
+            ws.Cells(r + 8, c + 1).Value = d(r)(c)
+        Next c
+    Next r
+    ws.Range("A8:F8").Font.Bold = True
+    ws.Range("A8:F19").WrapText = True
+    ws.Range("A8:F19").VerticalAlignment = xlTop
+    ws.Range("A8:F19").Borders.LineStyle = xlContinuous
+    ws.Rows("9:19").RowHeight = 45
+    ws.Range("A21:F21").Merge
+    ws.Range("A21").Value = "※この資料は、半永久的に使えるように、属人化しないために作成しています。"
+    MsgBox "Done"
+End Sub
