@@ -1,0 +1,180 @@
+' アドレスグループ逆引きシステム VBA
+' 使い方:
+' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
+' 2. Alt+F8 → SetupAddressDatabaseSystem を実行（DB叩き台と検索ボタンができる）
+' 3. 「アドレスグループ一覧」に1行1メンバーでコツコツ入力
+' 4. 「検索」シートA2にグループ名を入れて「検索」ボタン
+' 5. 結果シートに、そのグループのアドレスオブジェクトが追記表示される
+' （逆にオブジェクト/IPから所属グループを引く時は Alt+F8 → SearchAddressSystem）
+
+Sub SetupAddressDatabaseSystem()
+    Dim ws As Worksheet
+    On Error Resume Next
+    Set ws = Worksheets("アドレスグループ一覧")
+    On Error GoTo 0
+    If ws Is Nothing Then
+        Set ws = Worksheets.Add
+        ws.Name = "アドレスグループ一覧"
+    End If
+    ws.Cells(1, 1).Value = "グループ名"
+    ws.Cells(1, 2).Value = "メンバー（アドレスオブジェクト）"
+    ws.Cells(1, 3).Value = "IPアドレス"
+    ws.Rows(1).Font.Bold = True
+    ws.Rows(1).Interior.Color = RGB(31, 58, 95)
+    ws.Rows(1).Font.Color = RGB(255, 255, 255)
+    Dim sample As Variant
+    sample = Array( _
+        Array("GRP_SERVERS", "SRV_WEB01", "10.0.0.11/32"), _
+        Array("GRP_SERVERS", "SRV_DB01", "10.0.0.21/32"), _
+        Array("GRP_WEB", "SRV_WEB01", "10.0.0.11/32"), _
+        Array("GRP_WEB", "SRV_WEB02", "10.0.0.12/32"))
+    Dim i As Long
+    For i = 0 To UBound(sample)
+        ws.Cells(i + 2, 1).Value = sample(i)(0)
+        ws.Cells(i + 2, 2).Value = sample(i)(1)
+        ws.Cells(i + 2, 3).Value = sample(i)(2)
+    Next i
+    ws.Columns.AutoFit
+    Dim ws2 As Worksheet
+    On Error Resume Next
+    Set ws2 = Worksheets("検索")
+    On Error GoTo 0
+    If ws2 Is Nothing Then
+        Set ws2 = Worksheets.Add
+        ws2.Name = "検索"
+        ws2.Cells(1, 1).Value = "調べたいグループ名"
+        ws2.Cells(1, 1).Font.Bold = True
+        Dim btn As Button
+        Set btn = ws2.Buttons.Add(20, 60, 120, 32)
+        btn.Caption = "検索"
+        btn.OnAction = "SearchAddressGroupSystem"
+    End If
+    MsgBox "アドレスグループ一覧と検索シートを用意しました"
+End Sub
+
+Sub SearchAddressSystem()
+    Dim ws As Worksheet, out As Worksheet, res As Worksheet
+    Set ws = Worksheets("アドレスグループ一覧")
+    Set out = Worksheets("検索")
+    Dim target As String
+    target = Trim(out.Cells(2, 1).Value)
+    If target = "" Then
+        MsgBox "検索シートのA2にアドレスオブジェクト名かIPを入れてください"
+        Exit Sub
+    End If
+    Dim lastR As Long
+    lastR = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    ' 入力をメンバー名の集合に解決（IP入力ならメンバー名に変換）
+    Dim want As Object
+    Set want = CreateObject("Scripting.Dictionary")
+    Dim p As Variant, r As Long
+    For Each p In Split(target, ",")
+        Dim key As String
+        key = Trim(CStr(p))
+        Dim found As Boolean
+        found = False
+        For r = 2 To lastR
+            If StrComp(Trim(ws.Cells(r, 3).Value), key, vbTextCompare) = 0 Then
+                want(CStr(ws.Cells(r, 2).Value)) = 1
+                found = True
+            End If
+        Next r
+        If Not found Then want(key) = 1
+    Next p
+    ' グループごとのメンバー集合
+    Dim grpMembers As Object, grpText As Object
+    Set grpMembers = CreateObject("Scripting.Dictionary")
+    Set grpText = CreateObject("Scripting.Dictionary")
+    For r = 2 To lastR
+        Dim g As String
+        g = Trim(ws.Cells(r, 1).Value)
+        If g = "" Then GoTo NextR
+        If Not grpMembers.Exists(g) Then
+            Set grpMembers(g) = CreateObject("Scripting.Dictionary")
+            grpText(g) = ""
+        End If
+        grpMembers(g)(CStr(ws.Cells(r, 2).Value)) = 1
+        grpText(g) = grpText(g) & ws.Cells(r, 2).Value & " (" & ws.Cells(r, 3).Value & ")  "
+NextR:
+    Next r
+    On Error Resume Next
+    Set res = Worksheets("結果")
+    On Error GoTo 0
+    If res Is Nothing Then
+        Set res = Worksheets.Add
+        res.Name = "結果"
+    End If
+    Dim o As Long
+    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
+    If o < 3 Then o = 1
+    res.Cells(o, 1).Value = target & " を含むアドレスグループ"
+    res.Cells(o, 1).Font.Bold = True
+    o = o + 2
+    Dim exact As String, partial As String
+    Dim gk As Variant, wk As Variant
+    For Each gk In grpMembers.Keys
+        Dim ok As Boolean
+        ok = True
+        For Each wk In want.Keys
+            If Not grpMembers(gk).Exists(CStr(wk)) Then ok = False
+        Next wk
+        If ok Then
+            If grpMembers(gk).Count = want.Count Then
+                exact = exact & "■ " & gk & "（完全一致）: " & grpText(gk) & vbCrLf
+            Else
+                partial = partial & "■ " & gk & "（他にもメンバーあり）: " & grpText(gk) & vbCrLf
+            End If
+        End If
+    Next gk
+    If exact = "" And partial = "" Then
+        res.Cells(o, 1).Value = "該当グループなし（新規作成が必要かも）"
+    Else
+        If exact <> "" Then
+            res.Cells(o, 1).Value = exact
+            o = o + 3
+        End If
+        If partial <> "" Then res.Cells(o, 1).Value = partial
+    End If
+    res.Columns.AutoFit
+    res.Activate
+End Sub
+
+' --- グループ名からアドレスオブジェクトを出す ---
+' 検索シートA2にグループ名を入れて Alt+F8 → SearchAddressGroupSystem
+Sub SearchAddressGroupSystem()
+    Dim ws As Worksheet, out As Worksheet, res As Worksheet
+    Set ws = Worksheets("アドレスグループ一覧")
+    Set out = Worksheets("検索")
+    Dim target As String
+    target = Trim(out.Cells(2, 1).Value)
+    If target = "" Then
+        MsgBox "検索シートのA2にグループ名を入れてください"
+        Exit Sub
+    End If
+    On Error Resume Next
+    Set res = Worksheets("結果")
+    On Error GoTo 0
+    If res Is Nothing Then
+        Set res = Worksheets.Add
+        res.Name = "結果"
+    End If
+    Dim o As Long
+    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
+    If o < 3 Then o = 1
+    res.Cells(o, 1).Value = "■ " & target & " のアドレスオブジェクト"
+    res.Cells(o, 1).Font.Bold = True
+    o = o + 1
+    Dim lastR As Long, r As Long, cnt As Long
+    lastR = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    For r = 2 To lastR
+        If StrComp(Trim(ws.Cells(r, 1).Value), target, vbTextCompare) = 0 Then
+            res.Cells(o, 1).Value = ws.Cells(r, 2).Value
+            res.Cells(o, 2).Value = ws.Cells(r, 3).Value
+            o = o + 1
+            cnt = cnt + 1
+        End If
+    Next r
+    If cnt = 0 Then res.Cells(o, 1).Value = "そのグループは未登録です"
+    res.Columns.AutoFit
+    res.Activate
+End Sub

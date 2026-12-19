@@ -1,0 +1,182 @@
+' FW変更管理表・コンフィグ生成 VBA
+' 使い方:
+' 1. ExcelでAlt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
+' 2. Alt+F8 → SetupSheets を実行（入力シートと出力シートが作られる）
+' 3. 「入力」シートに1行ずつ値を入れる（暇な時に少しずつでOK、保存すれば残る）
+' 4. Alt+F8 → MakeChangeTable で変更管理表、「MakeConfig」でPAN-OSコンフィグが出力シートに出る
+' 区分: 新規 / 既存 / 追加 / 削除
+
+Sub SetupSheets()
+    Dim ws As Worksheet
+    On Error Resume Next
+    Set ws = Worksheets("入力")
+    On Error GoTo 0
+    If ws Is Nothing Then
+        Set ws = Worksheets.Add
+        ws.Name = "入力"
+    End If
+    Dim heads As Variant
+    heads = Array("送信元IP", "送信元オブジェクト", "区分", "宛先IP", "宛先オブジェクト", "区分", _
+                  "サービス", "サービスオブジェクト", "区分", "ポリシー名", "送信元ゾーン", "宛先ゾーン")
+    Dim i As Long
+    For i = 0 To UBound(heads)
+        ws.Cells(1, i + 1).Value = heads(i)
+        ws.Cells(1, i + 1).Font.Bold = True
+    Next i
+    ws.Columns.AutoFit
+    Dim ws2 As Worksheet
+    On Error Resume Next
+    Set ws2 = Worksheets("出力")
+    On Error GoTo 0
+    If ws2 Is Nothing Then
+        Set ws2 = Worksheets.Add
+        ws2.Name = "出力"
+    End If
+    MsgBox "入力シートと出力シートを用意しました"
+End Sub
+
+Function LastRow(ws As Worksheet) As Long
+    LastRow = ws.Cells(ws.Rows.Count, 2).End(xlUp).Row
+    If LastRow < 2 Then LastRow = 2
+End Function
+
+Sub MakeChangeTable()
+    Dim ws As Worksheet, out As Worksheet
+    Set ws = Worksheets("入力")
+    Set out = Worksheets("出力")
+    out.Cells.Clear
+    Dim r As Long, o As Long
+    o = 1
+    out.Cells(o, 1).Value = "=== 変更管理表 ==="
+    o = o + 1
+    Dim heads As Variant
+    heads = Array("送信元IP", "送信元オブジェクト", "区分", "宛先IP", "宛先オブジェクト", "区分", _
+                  "サービス", "サービスオブジェクト", "区分", "ポリシー名")
+    Dim i As Long
+    For i = 0 To UBound(heads)
+        out.Cells(o, i + 1).Value = heads(i)
+        out.Cells(o, i + 1).Font.Bold = True
+    Next i
+    o = o + 1
+    For r = 2 To LastRow(ws)
+        If Trim(ws.Cells(r, 2).Value) = "" And Trim(ws.Cells(r, 5).Value) = "" Then GoTo NextRow
+        For i = 1 To 10
+            out.Cells(o, i).Value = ws.Cells(r, i).Value
+        Next i
+        o = o + 1
+NextRow:
+    Next r
+    o = o + 1
+    out.Cells(o, 1).Value = "=== 新規・追加オブジェクト ==="
+    o = o + 1
+    Dim seen As Object
+    Set seen = CreateObject("Scripting.Dictionary")
+    For r = 2 To LastRow(ws)
+        Call AddObj(out, o, seen, ws.Cells(r, 1).Value, ws.Cells(r, 2).Value, ws.Cells(r, 3).Value)
+        Call AddObj(out, o, seen, ws.Cells(r, 4).Value, ws.Cells(r, 5).Value, ws.Cells(r, 6).Value)
+        Call AddObj(out, o, seen, ws.Cells(r, 7).Value, ws.Cells(r, 8).Value, ws.Cells(r, 9).Value)
+    Next r
+    o = o + 1
+    out.Cells(o, 1).Value = "=== 削除オブジェクト ==="
+    o = o + 1
+    For r = 2 To LastRow(ws)
+        Call AddDel(out, o, ws.Cells(r, 2).Value, ws.Cells(r, 3).Value)
+        Call AddDel(out, o, ws.Cells(r, 5).Value, ws.Cells(r, 6).Value)
+        Call AddDel(out, o, ws.Cells(r, 8).Value, ws.Cells(r, 9).Value)
+    Next r
+    out.Columns.AutoFit
+    out.Activate
+    MsgBox "変更管理表を出力しました"
+End Sub
+
+Sub AddObj(out As Worksheet, ByRef o As Long, seen As Object, ip As Variant, obj As Variant, kbn As Variant)
+    If Trim(obj) = "" Then Exit Sub
+    If kbn = "既存" Or kbn = "削除" Then Exit Sub
+    If seen.Exists(CStr(obj)) Then Exit Sub
+    seen.Add CStr(obj), 1
+    out.Cells(o, 1).Value = obj
+    out.Cells(o, 2).Value = ip
+    out.Cells(o, 3).Value = kbn
+    o = o + 1
+End Sub
+
+Sub AddDel(out As Worksheet, ByRef o As Long, obj As Variant, kbn As Variant)
+    If Trim(obj) = "" Then Exit Sub
+    If kbn <> "削除" Then Exit Sub
+    out.Cells(o, 1).Value = obj
+    out.Cells(o, 2).Value = "削除"
+    o = o + 1
+End Sub
+
+Sub MakeConfig()
+    Dim ws As Worksheet, out As Worksheet
+    Set ws = Worksheets("入力")
+    Set out = Worksheets("出力")
+    out.Cells.Clear
+    Dim r As Long, o As Long
+    o = 1
+    out.Cells(o, 1).Value = "=== PAN-OS setコマンド ==="
+    o = o + 1
+    Dim seen As Object
+    Set seen = CreateObject("Scripting.Dictionary")
+    For r = 2 To LastRow(ws)
+        Call CfgAddr(out, o, seen, ws.Cells(r, 1).Value, ws.Cells(r, 2).Value, ws.Cells(r, 3).Value)
+        Call CfgAddr(out, o, seen, ws.Cells(r, 4).Value, ws.Cells(r, 5).Value, ws.Cells(r, 6).Value)
+        Call CfgSvc(out, o, seen, ws.Cells(r, 7).Value, ws.Cells(r, 8).Value, ws.Cells(r, 9).Value)
+    Next r
+    For r = 2 To LastRow(ws)
+        If Trim(ws.Cells(r, 10).Value) = "" Then GoTo NextPol
+        Dim src As String, dst As String, svc As String
+        src = Trim(ws.Cells(r, 2).Value): If src = "" Then src = "any"
+        dst = Trim(ws.Cells(r, 5).Value): If dst = "" Then dst = "any"
+        svc = Trim(ws.Cells(r, 8).Value): If svc = "" Then svc = "any"
+        Dim line As String
+        line = "set rulebase security rules " & ws.Cells(r, 10).Value
+        If Trim(ws.Cells(r, 11).Value) <> "" Then line = line & " from " & ws.Cells(r, 11).Value
+        If Trim(ws.Cells(r, 12).Value) <> "" Then line = line & " to " & ws.Cells(r, 12).Value
+        line = line & " source " & src & " destination " & dst & " service " & svc & " action allow"
+        out.Cells(o, 1).Value = line
+        o = o + 1
+NextPol:
+    Next r
+    o = o + 1
+    out.Cells(o, 1).Value = "=== 削除コマンド ==="
+    o = o + 1
+    For r = 2 To LastRow(ws)
+        Call CfgDel(out, o, "address", ws.Cells(r, 2).Value, ws.Cells(r, 3).Value)
+        Call CfgDel(out, o, "address", ws.Cells(r, 5).Value, ws.Cells(r, 6).Value)
+        Call CfgDel(out, o, "service", ws.Cells(r, 8).Value, ws.Cells(r, 9).Value)
+    Next r
+    out.Columns(1).AutoFit
+    out.Activate
+    MsgBox "コンフィグを出力しました"
+End Sub
+
+Sub CfgAddr(out As Worksheet, ByRef o As Long, seen As Object, ip As Variant, obj As Variant, kbn As Variant)
+    If Trim(obj) = "" Or Trim(ip) = "" Then Exit Sub
+    If kbn = "既存" Or kbn = "削除" Then Exit Sub
+    If seen.Exists("A:" & CStr(obj)) Then Exit Sub
+    seen.Add "A:" & CStr(obj), 1
+    out.Cells(o, 1).Value = "set address " & obj & " ip-netmask " & ip
+    o = o + 1
+End Sub
+
+Sub CfgSvc(out As Worksheet, ByRef o As Long, seen As Object, svc As Variant, obj As Variant, kbn As Variant)
+    If Trim(obj) = "" Or Trim(svc) = "" Then Exit Sub
+    If kbn = "既存" Or kbn = "削除" Then Exit Sub
+    If seen.Exists("S:" & CStr(obj)) Then Exit Sub
+    seen.Add "S:" & CStr(obj), 1
+    Dim parts As Variant
+    parts = Split(CStr(svc), "/")
+    If UBound(parts) = 1 Then
+        out.Cells(o, 1).Value = "set service " & obj & " protocol " & LCase(parts(0)) & " port " & parts(1)
+        o = o + 1
+    End If
+End Sub
+
+Sub CfgDel(out As Worksheet, ByRef o As Long, kind As String, obj As Variant, kbn As Variant)
+    If Trim(obj) = "" Then Exit Sub
+    If kbn <> "削除" Then Exit Sub
+    out.Cells(o, 1).Value = "delete " & kind & " " & obj
+    o = o + 1
+End Sub

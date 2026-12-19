@@ -1,0 +1,189 @@
+' ポリシー生成システム VBA（PAN-OS）
+' 使い方:
+' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
+' 2. Alt+F8 → SetupPolicySystem を実行（入力シートとボタンができる）
+' 3. 入力シートに1行1ポリシーで入れる
+' 4. 「ポリシー生成」ボタンを押すと、結果シートに双方向（順方向＋逆方向-REV）のsetコマンドが追記される
+
+Sub SetupPolicySystem()
+    Dim ws As Worksheet
+    On Error Resume Next
+    Set ws = Worksheets("ポリシー入力")
+    On Error GoTo 0
+    If ws Is Nothing Then
+        Set ws = Worksheets.Add
+        ws.Name = "ポリシー入力"
+    End If
+    Dim heads As Variant
+    heads = Array("ポリシー名", "送信元ゾーン", "宛先ゾーン", "送信元オブジェクト", "宛先オブジェクト", "サービスオブジェクト", "アクション")
+    Dim i As Long
+    For i = 0 To UBound(heads)
+        ws.Cells(1, i + 1).Value = heads(i)
+        ws.Cells(1, i + 1).Font.Bold = True
+        ws.Cells(1, i + 1).Interior.Color = RGB(31, 58, 95)
+        ws.Cells(1, i + 1).Font.Color = RGB(255, 255, 255)
+    Next i
+    ws.Cells(2, 1).Value = "POLICY-001"
+    ws.Cells(2, 2).Value = "trust"
+    ws.Cells(2, 3).Value = "untrust"
+    ws.Cells(2, 4).Value = "SRC_HOST"
+    ws.Cells(2, 5).Value = "DST_HOST"
+    ws.Cells(2, 6).Value = "SVC_HTTPS"
+    ws.Cells(2, 7).Value = "allow"
+    ws.Columns.AutoFit
+    Dim btn As Button
+    Set btn = ws.Buttons.Add(20, 120, 160, 36)
+    btn.Caption = "ポリシー生成"
+    btn.OnAction = "MakePolicySystemBoth"
+    MsgBox "ポリシー入力シートとボタンを作りました"
+End Sub
+
+Sub MakePolicySystem()
+    Dim ws As Worksheet, res As Worksheet
+    Set ws = Worksheets("ポリシー入力")
+    On Error Resume Next
+    Set res = Worksheets("結果")
+    On Error GoTo 0
+    If res Is Nothing Then
+        Set res = Worksheets.Add
+        res.Name = "結果"
+    End If
+    Dim o As Long
+    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
+    If o < 3 Then o = 1
+    res.Cells(o, 1).Value = "=== ポリシー生成 " & Format(Now, "yyyy-mm-dd hh:mm") & " ==="
+    res.Cells(o, 1).Font.Bold = True
+    o = o + 1
+    Dim lastR As Long, r As Long
+    lastR = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    For r = 2 To lastR
+        If Trim(ws.Cells(r, 1).Value) = "" Then GoTo NextR
+        Dim line As String
+        line = "set rulebase security rules " & ws.Cells(r, 1).Value
+        If Trim(ws.Cells(r, 2).Value) <> "" Then line = line & " from " & ws.Cells(r, 2).Value
+        If Trim(ws.Cells(r, 3).Value) <> "" Then line = line & " to " & ws.Cells(r, 3).Value
+        line = line & " source " & IIf(Trim(ws.Cells(r, 4).Value) = "", "any", ws.Cells(r, 4).Value)
+        line = line & " destination " & IIf(Trim(ws.Cells(r, 5).Value) = "", "any", ws.Cells(r, 5).Value)
+        line = line & " service " & IIf(Trim(ws.Cells(r, 6).Value) = "", "any", ws.Cells(r, 6).Value)
+        line = line & " action " & IIf(Trim(ws.Cells(r, 7).Value) = "", "allow", ws.Cells(r, 7).Value)
+        res.Cells(o, 1).Value = line
+        o = o + 1
+NextR:
+    Next r
+    res.Columns(1).AutoFit
+    res.Activate
+End Sub
+
+' --- 複数対応版 ---
+' 送信元・宛先・サービス欄にカンマ区切りで複数入れられる
+' 例: 送信元 SRC_A,SRC_GROUP1 / サービス SVC_HTTPS,SVC_GROUP1
+' PAN-OS形式 [ A B ] に変換して出力する
+Function BracketList(v As Variant) As String
+    Dim s As String
+    s = Trim(CStr(v))
+    If s = "" Then
+        BracketList = "any"
+        Exit Function
+    End If
+    If InStr(s, ",") = 0 Then
+        BracketList = s
+        Exit Function
+    End If
+    Dim parts As Variant, i As Long, out As String
+    parts = Split(s, ",")
+    out = "["
+    For i = 0 To UBound(parts)
+        out = out & " " & Trim(parts(i))
+    Next i
+    out = out & " ]"
+    BracketList = out
+End Function
+
+Sub MakePolicySystemMulti()
+    Dim ws As Worksheet, res As Worksheet
+    Set ws = Worksheets("ポリシー入力")
+    On Error Resume Next
+    Set res = Worksheets("結果")
+    On Error GoTo 0
+    If res Is Nothing Then
+        Set res = Worksheets.Add
+        res.Name = "結果"
+    End If
+    Dim o As Long
+    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
+    If o < 3 Then o = 1
+    res.Cells(o, 1).Value = "=== ポリシー生成（複数対応） " & Format(Now, "yyyy-mm-dd hh:mm") & " ==="
+    res.Cells(o, 1).Font.Bold = True
+    o = o + 1
+    Dim lastR As Long, r As Long
+    lastR = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    For r = 2 To lastR
+        If Trim(ws.Cells(r, 1).Value) = "" Then GoTo NextR
+        Dim line As String
+        line = "set rulebase security rules " & ws.Cells(r, 1).Value
+        If Trim(ws.Cells(r, 2).Value) <> "" Then line = line & " from " & BracketList(ws.Cells(r, 2).Value)
+        If Trim(ws.Cells(r, 3).Value) <> "" Then line = line & " to " & BracketList(ws.Cells(r, 3).Value)
+        line = line & " source " & BracketList(ws.Cells(r, 4).Value)
+        line = line & " destination " & BracketList(ws.Cells(r, 5).Value)
+        line = line & " service " & BracketList(ws.Cells(r, 6).Value)
+        line = line & " action " & IIf(Trim(ws.Cells(r, 7).Value) = "", "allow", ws.Cells(r, 7).Value)
+        res.Cells(o, 1).Value = line
+        o = o + 1
+NextR:
+    Next r
+    res.Columns(1).AutoFit
+    res.Activate
+End Sub
+
+' --- 双方向版（基本） ---
+' 1行入力で、順方向と逆方向（ゾーン・送信元・宛先を入れ替え）の2ポリシーを出す
+' 逆方向のポリシー名は末尾に -REV を付ける
+Sub MakePolicySystemBoth()
+    Dim ws As Worksheet, res As Worksheet
+    Set ws = Worksheets("ポリシー入力")
+    On Error Resume Next
+    Set res = Worksheets("結果")
+    On Error GoTo 0
+    If res Is Nothing Then
+        Set res = Worksheets.Add
+        res.Name = "結果"
+    End If
+    Dim o As Long
+    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
+    If o < 3 Then o = 1
+    res.Cells(o, 1).Value = "=== ポリシー生成（双方向） " & Format(Now, "yyyy-mm-dd hh:mm") & " ==="
+    res.Cells(o, 1).Font.Bold = True
+    o = o + 1
+    Dim lastR As Long, r As Long
+    lastR = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    For r = 2 To lastR
+        If Trim(ws.Cells(r, 1).Value) = "" Then GoTo NextR
+        Dim act As String
+        act = IIf(Trim(ws.Cells(r, 7).Value) = "", "allow", ws.Cells(r, 7).Value)
+        ' 順方向
+        Dim line As String
+        line = "set rulebase security rules " & ws.Cells(r, 1).Value
+        If Trim(ws.Cells(r, 2).Value) <> "" Then line = line & " from " & BracketList(ws.Cells(r, 2).Value)
+        If Trim(ws.Cells(r, 3).Value) <> "" Then line = line & " to " & BracketList(ws.Cells(r, 3).Value)
+        line = line & " source " & BracketList(ws.Cells(r, 4).Value)
+        line = line & " destination " & BracketList(ws.Cells(r, 5).Value)
+        line = line & " service " & BracketList(ws.Cells(r, 6).Value)
+        line = line & " action " & act
+        res.Cells(o, 1).Value = line
+        o = o + 1
+        ' 逆方向
+        Dim rline As String
+        rline = "set rulebase security rules " & ws.Cells(r, 1).Value & "-REV"
+        If Trim(ws.Cells(r, 3).Value) <> "" Then rline = rline & " from " & BracketList(ws.Cells(r, 3).Value)
+        If Trim(ws.Cells(r, 2).Value) <> "" Then rline = rline & " to " & BracketList(ws.Cells(r, 2).Value)
+        rline = rline & " source " & BracketList(ws.Cells(r, 5).Value)
+        rline = rline & " destination " & BracketList(ws.Cells(r, 4).Value)
+        rline = rline & " service " & BracketList(ws.Cells(r, 6).Value)
+        rline = rline & " action " & act
+        res.Cells(o, 1).Value = rline
+        o = o + 1
+NextR:
+    Next r
+    res.Columns(1).AutoFit
+    res.Activate
+End Sub
