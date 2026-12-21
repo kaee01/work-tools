@@ -1,9 +1,9 @@
 ' FW変更管理表・コンフィグ生成 VBA（修正版 2026-12-21）
 ' 使い方:
 ' 1. ExcelでAlt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
-' 2. Alt+F8 → SetupSheets を実行（入力シートと出力シートが作られる）
+' 2. Alt+F8 → SetupSheets を実行（入力シート・出力シートとボタン2つが作られる）
 ' 3. 「入力」シートに1行ずつ値を入れる
-' 4. Alt+F8 → MakeChangeTable で変更管理表、MakeConfig でPAN-OSコンフィグが出力シートに出る
+' 4. 「変更管理表作成」ボタンで変更管理表、「コンフィグ生成」ボタンでPAN-OSコンフィグが出力シートに出る
 ' 区分: 新規 / 既存 / 追加 / 削除
 
 Function FwText(v As Variant) As String
@@ -56,8 +56,20 @@ Sub SetupSheets()
     Next i
     ws.Columns("A:L").AutoFit
     Set ws2 = FwSheet("出力", True)
+    ' ボタンはシートが既にあっても必ず付け直す（重複は消す）
+    Dim j As Long
+    For j = ws.Buttons.Count To 1 Step -1
+        If ws.Buttons(j).OnAction = "MakeChangeTable" Or ws.Buttons(j).OnAction = "MakeConfig" Then ws.Buttons(j).Delete
+    Next j
+    Dim btn As Button
+    Set btn = ws.Buttons.Add(20, 120, 180, 36)
+    btn.Caption = "変更管理表作成"
+    btn.OnAction = "MakeChangeTable"
+    Set btn = ws.Buttons.Add(210, 120, 180, 36)
+    btn.Caption = "コンフィグ生成"
+    btn.OnAction = "MakeConfig"
     ws.Activate
-    MsgBox "入力シートと出力シートを用意しました"
+    MsgBox "入力シート・出力シートとボタン2つを用意しました"
 End Sub
 
 Sub MakeChangeTable()
