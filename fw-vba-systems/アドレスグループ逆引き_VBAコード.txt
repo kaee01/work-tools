@@ -3,8 +3,9 @@
 ' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
 ' 2. Alt+F8 → SetupAddressDatabaseSystem を実行（DB叩き台と検索ボタンができる）
 ' 3. 「アドレスグループ一覧」に1行1メンバーで入力（グループ名は最初の行だけでもOK）
-' 4. 「検索」シートA2にグループ名を入れて「検索」ボタン → 結果シートにアドレスオブジェクトが出る
-' （逆にオブジェクト名/IPから所属グループを引く時は Alt+F8 → SearchAddressSystem）
+' 4. 「検索」シートA2にグループ名を入れて「グループ名で検索」ボタン → 結果シートにアドレスオブジェクトが出る
+' 5. 逆引き: A2にオブジェクト名/IPを入れて「アドレスから検索」ボタン（複数はカンマ区切り、例 10.0.0.11,10.0.0.21）
+'    → 全部含むグループが、完全一致を先に、次に他メンバーあり、の順で出る（Alt+F8 → SearchAddressSystem でも可）
 
 Function AddrText(c As Range) As String
     If IsError(c.Value) Then
@@ -71,19 +72,20 @@ Sub SetupAddressDatabaseSystem()
     End If
     ws.Columns("A:C").AutoFit
     Set ws2 = AddrSheet("検索", True)
-    If AddrText(ws2.Cells(1, 1)) = "" Then
-        ws2.Cells(1, 1).Value = "調べたいグループ名"
-        ws2.Cells(1, 1).Font.Bold = True
-    End If
+    ws2.Cells(1, 1).Value = "グループ名 or アドレス（複数はカンマ区切り 例 10.0.0.11,10.0.0.21）"
+    ws2.Cells(1, 1).Font.Bold = True
     ' ボタンはシートが既にあっても必ず付け直す（重複は消す）
     Dim j As Long
     For j = ws2.Buttons.Count To 1 Step -1
-        If ws2.Buttons(j).OnAction = "SearchAddressGroupSystem" Then ws2.Buttons(j).Delete
+        If ws2.Buttons(j).OnAction = "SearchAddressGroupSystem" Or ws2.Buttons(j).OnAction = "SearchAddressSystem" Then ws2.Buttons(j).Delete
     Next j
     Dim btn As Button
-    Set btn = ws2.Buttons.Add(20, 60, 120, 32)
-    btn.Caption = "検索"
+    Set btn = ws2.Buttons.Add(20, 60, 160, 32)
+    btn.Caption = "グループ名で検索"
     btn.OnAction = "SearchAddressGroupSystem"
+    Set btn = ws2.Buttons.Add(190, 60, 160, 32)
+    btn.Caption = "アドレスから検索"
+    btn.OnAction = "SearchAddressSystem"
     ws2.Activate
     MsgBox "アドレスグループ一覧と検索シートを用意しました"
 End Sub
@@ -100,61 +102,49 @@ Sub SearchAddressSystem()
     Dim target As String
     target = AddrText(out.Cells(2, 1))
     If target = "" Then
-        MsgBox "検索シートのA2にアドレスオブジェクト名かIPを入れてください"
+        MsgBox "検索シートのA2にアドレスオブジェクト名かIPを入れてください（複数はカンマ区切り）"
         Exit Sub
     End If
     Dim lastR As Long
     lastR = AddrLastRow(ws)
+    ' 入力を正規化して重複を除く（全角・「、」「;」区切り対応）
     Dim want() As String, wantCnt As Long
     ReDim want(1 To 100)
-    Dim p As Variant, r As Long, key As String, found As Boolean, norm As String, i As Long, dup As Boolean
+    Dim p As Variant, key As String, norm As String, i As Long, dup As Boolean
     norm = Replace(target, "、", ",")
     norm = StrConv(norm, vbNarrow)
     norm = Replace(Replace(norm, "､", ","), ";", ",")
+    norm = Replace(Replace(norm, vbTab, ","), vbCr, ",")
+    norm = Replace(norm, vbLf, ",")
     For Each p In Split(norm, ",")
         key = Trim(CStr(p))
         If key <> "" Then
-            found = False
-            For r = 2 To lastR
-                If StrComp(AddrNormIP(AddrText(ws.Cells(r, 3))), AddrNormIP(key), vbTextCompare) = 0 Then
-                    If AddrText(ws.Cells(r, 2)) <> "" Then
-                        found = True
-                        dup = False
-                        For i = 1 To wantCnt
-                            If StrComp(want(i), AddrText(ws.Cells(r, 2)), vbTextCompare) = 0 Then dup = True
-                        Next i
-                        If Not dup Then
-                            wantCnt = wantCnt + 1
-                            If wantCnt > UBound(want) Then
-                                ReDim Preserve want(1 To wantCnt + 100)
-                            End If
-                            want(wantCnt) = AddrText(ws.Cells(r, 2))
-                        End If
-                    End If
+            dup = False
+            For i = 1 To wantCnt
+                If StrComp(AddrNormIP(want(i)), AddrNormIP(key), vbTextCompare) = 0 Then dup = True
+            Next i
+            If Not dup Then
+                wantCnt = wantCnt + 1
+                If wantCnt > UBound(want) Then
+                    ReDim Preserve want(1 To wantCnt + 100)
                 End If
-            Next r
-            If Not found Then
-                dup = False
-                For i = 1 To wantCnt
-                    If StrComp(want(i), key, vbTextCompare) = 0 Then dup = True
-                Next i
-                If Not dup Then
-                    wantCnt = wantCnt + 1
-                    If wantCnt > UBound(want) Then
-                        ReDim Preserve want(1 To wantCnt + 100)
-                    End If
-                    want(wantCnt) = key
-                End If
+                want(wantCnt) = key
             End If
         End If
     Next p
-    Dim gnames() As String, gmem() As String, gmcnt() As Long, gtext() As String, gcnt As Long
-    ReDim gnames(1 To 1000): ReDim gmem(1 To 1000): ReDim gmcnt(1 To 1000): ReDim gtext(1 To 1000)
-    Dim curG As String, mem As String, gi As Long
+    If wantCnt = 0 Then
+        MsgBox "検索シートのA2にアドレスオブジェクト名かIPを入れてください（複数はカンマ区切り）"
+        Exit Sub
+    End If
+    ' グループごとのメンバー集合（名前とIPの両方で照合できるよう保持）
+    Dim gnames() As String, gmem() As String, gips() As String, gmcnt() As Long, gtext() As String, gcnt As Long
+    ReDim gnames(1 To 1000): ReDim gmem(1 To 1000): ReDim gips(1 To 1000): ReDim gmcnt(1 To 1000): ReDim gtext(1 To 1000)
+    Dim curG As String, mem As String, ip As String, gi As Long, r As Long
     curG = ""
     For r = 2 To lastR
         If AddrText(ws.Cells(r, 1)) <> "" Then curG = AddrText(ws.Cells(r, 1))
         mem = AddrText(ws.Cells(r, 2))
+        ip = AddrNormIP(AddrText(ws.Cells(r, 3)))
         If curG <> "" And mem <> "" Then
             gi = 0
             For i = 1 To gcnt
@@ -165,12 +155,14 @@ Sub SearchAddressSystem()
                 If gcnt > UBound(gnames) Then
                     ReDim Preserve gnames(1 To gcnt + 1000)
                     ReDim Preserve gmem(1 To gcnt + 1000)
+                    ReDim Preserve gips(1 To gcnt + 1000)
                     ReDim Preserve gmcnt(1 To gcnt + 1000)
                     ReDim Preserve gtext(1 To gcnt + 1000)
                 End If
                 gi = gcnt
                 gnames(gi) = curG
                 gmem(gi) = Chr(1)
+                gips(gi) = Chr(1)
                 gmcnt(gi) = 0
                 gtext(gi) = ""
             End If
@@ -178,22 +170,40 @@ Sub SearchAddressSystem()
                 gmem(gi) = gmem(gi) & mem & Chr(1)
                 gmcnt(gi) = gmcnt(gi) + 1
             End If
+            If ip <> "" And InStr(1, gips(gi), Chr(1) & ip & Chr(1), vbTextCompare) = 0 Then
+                gips(gi) = gips(gi) & ip & Chr(1)
+            End If
             gtext(gi) = gtext(gi) & mem & " (" & AddrText(ws.Cells(r, 3)) & ")  "
         End If
     Next r
+    ' どのグループにも無い入力を明示する
+    Dim unknown As String, wi As Long, foundAny As Boolean
+    For wi = 1 To wantCnt
+        foundAny = False
+        For gi = 1 To gcnt
+            If InStr(1, gmem(gi), Chr(1) & want(wi) & Chr(1), vbTextCompare) > 0 Then foundAny = True
+            If InStr(1, gips(gi), Chr(1) & AddrNormIP(want(wi)) & Chr(1), vbTextCompare) > 0 Then foundAny = True
+        Next gi
+        If Not foundAny Then unknown = unknown & want(wi) & " "
+    Next wi
     Set res = AddrSheet("結果", True)
     Dim o As Long
     o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
     If o < 3 Then o = 1
-    res.Cells(o, 1).Value = target & " を含むアドレスグループ"
+    res.Cells(o, 1).Value = target & " を全部含むアドレスグループ"
     res.Cells(o, 1).Font.Bold = True
     o = o + 1
-    Dim ok As Boolean, hit As Long, pass As Long, wi As Long
+    If unknown <> "" Then
+        res.Cells(o, 1).Value = "※一覧に無い入力: " & unknown
+        o = o + 1
+    End If
+    Dim ok As Boolean, hit As Long, pass As Long
     For pass = 1 To 2
         For gi = 1 To gcnt
             ok = True
             For wi = 1 To wantCnt
-                If InStr(1, gmem(gi), Chr(1) & want(wi) & Chr(1), vbTextCompare) = 0 Then ok = False
+                If InStr(1, gmem(gi), Chr(1) & want(wi) & Chr(1), vbTextCompare) = 0 And _
+                   InStr(1, gips(gi), Chr(1) & AddrNormIP(want(wi)) & Chr(1), vbTextCompare) = 0 Then ok = False
             Next wi
             If ok Then
                 If pass = 1 And gmcnt(gi) = wantCnt Then
