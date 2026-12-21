@@ -1,77 +1,103 @@
-' FW変更管理表・コンフィグ生成 VBA
+' FW変更管理表・コンフィグ生成 VBA（修正版 2026-12-21）
 ' 使い方:
 ' 1. ExcelでAlt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
 ' 2. Alt+F8 → SetupSheets を実行（入力シートと出力シートが作られる）
-' 3. 「入力」シートに1行ずつ値を入れる（暇な時に少しずつでOK、保存すれば残る）
-' 4. Alt+F8 → MakeChangeTable で変更管理表、「MakeConfig」でPAN-OSコンフィグが出力シートに出る
+' 3. 「入力」シートに1行ずつ値を入れる
+' 4. Alt+F8 → MakeChangeTable で変更管理表、MakeConfig でPAN-OSコンフィグが出力シートに出る
 ' 区分: 新規 / 既存 / 追加 / 削除
 
-Sub SetupSheets()
+Function FwText(v As Variant) As String
+    If IsError(v) Or IsEmpty(v) Then
+        FwText = ""
+    Else
+        FwText = Trim(CStr(v))
+    End If
+End Function
+
+Function FwSheet(nm As String, createIt As Boolean) As Worksheet
     Dim ws As Worksheet
     On Error Resume Next
-    Set ws = Worksheets("入力")
+    Set ws = Worksheets(nm)
     On Error GoTo 0
-    If ws Is Nothing Then
-        Set ws = Worksheets.Add
-        ws.Name = "入力"
+    If ws Is Nothing And createIt Then
+        Set ws = Worksheets.Add(After:=Worksheets(Worksheets.Count))
+        ws.Name = nm
     End If
-    Dim heads As Variant
+    Set FwSheet = ws
+End Function
+
+Function FwLastRow(ws As Worksheet) As Long
+    Dim m As Long, col As Long, r As Long
+    m = 1
+    For col = 1 To 12
+        r = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+        If r > m Then m = r
+    Next col
+    FwLastRow = m
+End Function
+
+Function FwQuote(s As String) As String
+    If InStr(s, " ") > 0 Then
+        FwQuote = """" & s & """"
+    Else
+        FwQuote = s
+    End If
+End Function
+
+Sub SetupSheets()
+    Dim ws As Worksheet, ws2 As Worksheet
+    Set ws = FwSheet("入力", True)
+    Dim heads As Variant, i As Long
     heads = Array("送信元IP", "送信元オブジェクト", "区分", "宛先IP", "宛先オブジェクト", "区分", _
                   "サービス", "サービスオブジェクト", "区分", "ポリシー名", "送信元ゾーン", "宛先ゾーン")
-    Dim i As Long
     For i = 0 To UBound(heads)
         ws.Cells(1, i + 1).Value = heads(i)
         ws.Cells(1, i + 1).Font.Bold = True
     Next i
-    ws.Columns.AutoFit
-    Dim ws2 As Worksheet
-    On Error Resume Next
-    Set ws2 = Worksheets("出力")
-    On Error GoTo 0
-    If ws2 Is Nothing Then
-        Set ws2 = Worksheets.Add
-        ws2.Name = "出力"
-    End If
+    ws.Columns("A:L").AutoFit
+    Set ws2 = FwSheet("出力", True)
+    ws.Activate
     MsgBox "入力シートと出力シートを用意しました"
 End Sub
 
-Function LastRow(ws As Worksheet) As Long
-    LastRow = ws.Cells(ws.Rows.Count, 2).End(xlUp).Row
-    If LastRow < 2 Then LastRow = 2
-End Function
-
 Sub MakeChangeTable()
+    On Error GoTo ErrH
     Dim ws As Worksheet, out As Worksheet
-    Set ws = Worksheets("入力")
-    Set out = Worksheets("出力")
+    Set ws = FwSheet("入力", False)
+    Set out = FwSheet("出力", True)
+    If ws Is Nothing Then
+        MsgBox "先に SetupSheets を実行してください"
+        Exit Sub
+    End If
     out.Cells.Clear
-    Dim r As Long, o As Long
+    Dim r As Long, o As Long, lastR As Long
+    lastR = FwLastRow(ws)
     o = 1
     out.Cells(o, 1).Value = "=== 変更管理表 ==="
     o = o + 1
-    Dim heads As Variant
+    Dim heads As Variant, i As Long
     heads = Array("送信元IP", "送信元オブジェクト", "区分", "宛先IP", "宛先オブジェクト", "区分", _
                   "サービス", "サービスオブジェクト", "区分", "ポリシー名")
-    Dim i As Long
     For i = 0 To UBound(heads)
         out.Cells(o, i + 1).Value = heads(i)
         out.Cells(o, i + 1).Font.Bold = True
     Next i
     o = o + 1
-    For r = 2 To LastRow(ws)
-        If Trim(ws.Cells(r, 2).Value) = "" And Trim(ws.Cells(r, 5).Value) = "" Then GoTo NextRow
-        For i = 1 To 10
-            out.Cells(o, i).Value = ws.Cells(r, i).Value
-        Next i
-        o = o + 1
-NextRow:
+    For r = 2 To lastR
+        If FwText(ws.Cells(r, 2).Value) <> "" Or FwText(ws.Cells(r, 5).Value) <> "" _
+           Or FwText(ws.Cells(r, 10).Value) <> "" Then
+            For i = 1 To 10
+                out.Cells(o, i).Value = FwText(ws.Cells(r, i).Value)
+            Next i
+            o = o + 1
+        End If
     Next r
     o = o + 1
     out.Cells(o, 1).Value = "=== 新規・追加オブジェクト ==="
     o = o + 1
-    Dim seen As Object
-    Set seen = CreateObject("Scripting.Dictionary")
-    For r = 2 To LastRow(ws)
+    Dim seen As String
+    seen = Chr(1)
+    For r = 2 To lastR
         Call AddObj(out, o, seen, ws.Cells(r, 1).Value, ws.Cells(r, 2).Value, ws.Cells(r, 3).Value)
         Call AddObj(out, o, seen, ws.Cells(r, 4).Value, ws.Cells(r, 5).Value, ws.Cells(r, 6).Value)
         Call AddObj(out, o, seen, ws.Cells(r, 7).Value, ws.Cells(r, 8).Value, ws.Cells(r, 9).Value)
@@ -79,104 +105,129 @@ NextRow:
     o = o + 1
     out.Cells(o, 1).Value = "=== 削除オブジェクト ==="
     o = o + 1
-    For r = 2 To LastRow(ws)
+    For r = 2 To lastR
         Call AddDel(out, o, ws.Cells(r, 2).Value, ws.Cells(r, 3).Value)
         Call AddDel(out, o, ws.Cells(r, 5).Value, ws.Cells(r, 6).Value)
         Call AddDel(out, o, ws.Cells(r, 8).Value, ws.Cells(r, 9).Value)
     Next r
-    out.Columns.AutoFit
+    out.Columns("A:J").AutoFit
     out.Activate
     MsgBox "変更管理表を出力しました"
+    Exit Sub
+ErrH:
+    MsgBox "エラー " & Err.Number & ": " & Err.Description
 End Sub
 
-Sub AddObj(out As Worksheet, ByRef o As Long, seen As Object, ip As Variant, obj As Variant, kbn As Variant)
-    If Trim(obj) = "" Then Exit Sub
-    If kbn = "既存" Or kbn = "削除" Then Exit Sub
-    If seen.Exists(CStr(obj)) Then Exit Sub
-    seen.Add CStr(obj), 1
-    out.Cells(o, 1).Value = obj
-    out.Cells(o, 2).Value = ip
-    out.Cells(o, 3).Value = kbn
+Sub AddObj(out As Worksheet, ByRef o As Long, ByRef seen As String, ip As Variant, obj As Variant, kbn As Variant)
+    If FwText(obj) = "" Then Exit Sub
+    If FwText(kbn) = "既存" Or FwText(kbn) = "削除" Then Exit Sub
+    If InStr(1, seen, Chr(1) & FwText(obj) & Chr(1), vbTextCompare) > 0 Then Exit Sub
+    seen = seen & FwText(obj) & Chr(1)
+    out.Cells(o, 1).Value = FwText(obj)
+    out.Cells(o, 2).Value = FwText(ip)
+    out.Cells(o, 3).Value = FwText(kbn)
     o = o + 1
 End Sub
 
 Sub AddDel(out As Worksheet, ByRef o As Long, obj As Variant, kbn As Variant)
-    If Trim(obj) = "" Then Exit Sub
-    If kbn <> "削除" Then Exit Sub
-    out.Cells(o, 1).Value = obj
+    If FwText(obj) = "" Then Exit Sub
+    If FwText(kbn) <> "削除" Then Exit Sub
+    out.Cells(o, 1).Value = FwText(obj)
     out.Cells(o, 2).Value = "削除"
     o = o + 1
 End Sub
 
 Sub MakeConfig()
+    On Error GoTo ErrH
     Dim ws As Worksheet, out As Worksheet
-    Set ws = Worksheets("入力")
-    Set out = Worksheets("出力")
+    Set ws = FwSheet("入力", False)
+    Set out = FwSheet("出力", True)
+    If ws Is Nothing Then
+        MsgBox "先に SetupSheets を実行してください"
+        Exit Sub
+    End If
     out.Cells.Clear
-    Dim r As Long, o As Long
+    Dim r As Long, o As Long, lastR As Long
+    lastR = FwLastRow(ws)
     o = 1
     out.Cells(o, 1).Value = "=== PAN-OS setコマンド ==="
     o = o + 1
-    Dim seen As Object
-    Set seen = CreateObject("Scripting.Dictionary")
-    For r = 2 To LastRow(ws)
+    Dim seen As String
+    seen = Chr(1)
+    For r = 2 To lastR
         Call CfgAddr(out, o, seen, ws.Cells(r, 1).Value, ws.Cells(r, 2).Value, ws.Cells(r, 3).Value)
         Call CfgAddr(out, o, seen, ws.Cells(r, 4).Value, ws.Cells(r, 5).Value, ws.Cells(r, 6).Value)
         Call CfgSvc(out, o, seen, ws.Cells(r, 7).Value, ws.Cells(r, 8).Value, ws.Cells(r, 9).Value)
     Next r
-    For r = 2 To LastRow(ws)
-        If Trim(ws.Cells(r, 10).Value) = "" Then GoTo NextPol
-        Dim src As String, dst As String, svc As String
-        src = Trim(ws.Cells(r, 2).Value): If src = "" Then src = "any"
-        dst = Trim(ws.Cells(r, 5).Value): If dst = "" Then dst = "any"
-        svc = Trim(ws.Cells(r, 8).Value): If svc = "" Then svc = "any"
-        Dim line As String
-        line = "set rulebase security rules " & ws.Cells(r, 10).Value
-        If Trim(ws.Cells(r, 11).Value) <> "" Then line = line & " from " & ws.Cells(r, 11).Value
-        If Trim(ws.Cells(r, 12).Value) <> "" Then line = line & " to " & ws.Cells(r, 12).Value
-        line = line & " source " & src & " destination " & dst & " service " & svc & " action allow"
-        out.Cells(o, 1).Value = line
-        o = o + 1
-NextPol:
+    For r = 2 To lastR
+        If FwText(ws.Cells(r, 10).Value) <> "" Then
+            Dim src As String, dst As String, svc As String, line As String
+            src = FwText(ws.Cells(r, 2).Value)
+            If src = "" Then src = "any"
+            dst = FwText(ws.Cells(r, 5).Value)
+            If dst = "" Then dst = "any"
+            svc = FwText(ws.Cells(r, 8).Value)
+            If svc = "" Then svc = "any"
+            line = "set rulebase security rules " & FwQuote(FwText(ws.Cells(r, 10).Value))
+            If FwText(ws.Cells(r, 11).Value) <> "" Then line = line & " from " & FwQuote(FwText(ws.Cells(r, 11).Value))
+            If FwText(ws.Cells(r, 12).Value) <> "" Then line = line & " to " & FwQuote(FwText(ws.Cells(r, 12).Value))
+            line = line & " source " & FwQuote(src) & " destination " & FwQuote(dst) _
+                 & " service " & FwQuote(svc) & " action allow"
+            out.Cells(o, 1).Value = line
+            o = o + 1
+        End If
     Next r
     o = o + 1
     out.Cells(o, 1).Value = "=== 削除コマンド ==="
     o = o + 1
-    For r = 2 To LastRow(ws)
+    For r = 2 To lastR
         Call CfgDel(out, o, "address", ws.Cells(r, 2).Value, ws.Cells(r, 3).Value)
         Call CfgDel(out, o, "address", ws.Cells(r, 5).Value, ws.Cells(r, 6).Value)
         Call CfgDel(out, o, "service", ws.Cells(r, 8).Value, ws.Cells(r, 9).Value)
     Next r
-    out.Columns(1).AutoFit
+    out.Columns("A").ColumnWidth = 120
     out.Activate
     MsgBox "コンフィグを出力しました"
+    Exit Sub
+ErrH:
+    MsgBox "エラー " & Err.Number & ": " & Err.Description
 End Sub
 
-Sub CfgAddr(out As Worksheet, ByRef o As Long, seen As Object, ip As Variant, obj As Variant, kbn As Variant)
-    If Trim(obj) = "" Or Trim(ip) = "" Then Exit Sub
-    If kbn = "既存" Or kbn = "削除" Then Exit Sub
-    If seen.Exists("A:" & CStr(obj)) Then Exit Sub
-    seen.Add "A:" & CStr(obj), 1
-    out.Cells(o, 1).Value = "set address " & obj & " ip-netmask " & ip
+Sub CfgAddr(out As Worksheet, ByRef o As Long, ByRef seen As String, ip As Variant, obj As Variant, kbn As Variant)
+    If FwText(obj) = "" Or FwText(ip) = "" Then Exit Sub
+    If FwText(kbn) = "既存" Or FwText(kbn) = "削除" Then Exit Sub
+    If InStr(1, seen, Chr(1) & "A:" & FwText(obj) & Chr(1), vbTextCompare) > 0 Then Exit Sub
+    seen = seen & "A:" & FwText(obj) & Chr(1)
+    out.Cells(o, 1).Value = "set address " & FwQuote(FwText(obj)) & " ip-netmask " & FwText(ip)
     o = o + 1
 End Sub
 
-Sub CfgSvc(out As Worksheet, ByRef o As Long, seen As Object, svc As Variant, obj As Variant, kbn As Variant)
-    If Trim(obj) = "" Or Trim(svc) = "" Then Exit Sub
-    If kbn = "既存" Or kbn = "削除" Then Exit Sub
-    If seen.Exists("S:" & CStr(obj)) Then Exit Sub
-    seen.Add "S:" & CStr(obj), 1
-    Dim parts As Variant
-    parts = Split(CStr(svc), "/")
-    If UBound(parts) = 1 Then
-        out.Cells(o, 1).Value = "set service " & obj & " protocol " & LCase(parts(0)) & " port " & parts(1)
+Sub CfgSvc(out As Worksheet, ByRef o As Long, ByRef seen As String, svc As Variant, obj As Variant, kbn As Variant)
+    If FwText(obj) = "" Or FwText(svc) = "" Then Exit Sub
+    If FwText(kbn) = "既存" Or FwText(kbn) = "削除" Then Exit Sub
+    If InStr(1, seen, Chr(1) & "S:" & FwText(obj) & Chr(1), vbTextCompare) > 0 Then Exit Sub
+    Dim s As String, proto As String, port As String, parts As Variant
+    s = StrConv(FwText(svc), vbNarrow)
+    If InStr(s, "/") > 0 Then
+        parts = Split(s, "/")
+        proto = LCase(Trim(parts(0)))
+        port = Trim(parts(UBound(parts)))
+    ElseIf IsNumeric(s) Then
+        proto = "tcp"
+        port = s
+    Else
+        out.Cells(o, 1).Value = "' サービス形式不明（tcp/22形式で入れてください）: " & s
         o = o + 1
+        Exit Sub
     End If
+    seen = seen & "S:" & FwText(obj) & Chr(1)
+    out.Cells(o, 1).Value = "set service " & FwQuote(FwText(obj)) & " protocol " & proto & " port " & port
+    o = o + 1
 End Sub
 
 Sub CfgDel(out As Worksheet, ByRef o As Long, kind As String, obj As Variant, kbn As Variant)
-    If Trim(obj) = "" Then Exit Sub
-    If kbn <> "削除" Then Exit Sub
-    out.Cells(o, 1).Value = "delete " & kind & " " & obj
+    If FwText(obj) = "" Then Exit Sub
+    If FwText(kbn) <> "削除" Then Exit Sub
+    out.Cells(o, 1).Value = "delete " & kind & " " & FwQuote(FwText(obj))
     o = o + 1
 End Sub

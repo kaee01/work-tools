@@ -1,221 +1,100 @@
-' サービスオブジェクトグループ検索 VBA
+' サービスオブジェクトグループ検索 VBA（修正版 2026-12-21）
 ' 使い方:
 ' 1. ExcelでAlt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
-' 2. Alt+F8 → SetupSvcSheets を実行
-' 3. 「グループ一覧」シートにコツコツ入力: A列=グループ名 B列=メンバー（サービスオブジェクト名） 1行1メンバー
-'    例: A / SSH、A / HTTP、B / HTTPS、B / SVC_17001
-' 4. 「検索」シートのA2に調べたいサービス名（例 SSH）を入れて Alt+F8 → SearchService
-'    そのサービスが入っているグループと、各グループの中身全部が出力される
-' 5. グループ名で中身を見たい時は検索シートA2にグループ名を入れて SearchGroup
+' 2. Alt+F8 → SetupDatabaseSystem を実行（表と検索ボタンができる）
+' 3. 「グループ一覧」に1行1メンバーで入力: A列=グループ名 B列=メンバー C列=ポート(tcp/22形式でも22だけでも可)
+'    グループ名は最初の行だけ書いて下を空欄にしてもOK（自動で引き継ぐ）
+' 4. 「検索」シートA2にポート（例 22,80）かサービス名（例 SSH,HTTP）を入れて「検索」ボタン
+'    →「結果」シートに、全部含むグループが完全一致を先に出る
+' 5. サービス名→所属グループは SearchService、グループ名→中身は SearchGroup（Alt+F8）
 
-Sub SetupSvcSheets()
+Function SvcText(c As Range) As String
+    If IsError(c.Value) Then
+        SvcText = ""
+    ElseIf IsEmpty(c.Value) Then
+        SvcText = ""
+    Else
+        SvcText = Trim(CStr(c.Value))
+    End If
+End Function
+
+Function SvcSheet(nm As String, createIt As Boolean) As Worksheet
     Dim ws As Worksheet
     On Error Resume Next
-    Set ws = Worksheets("グループ一覧")
+    Set ws = Worksheets(nm)
     On Error GoTo 0
-    If ws Is Nothing Then
-        Set ws = Worksheets.Add
-        ws.Name = "グループ一覧"
+    If ws Is Nothing And createIt Then
+        Set ws = Worksheets.Add(After:=Worksheets(Worksheets.Count))
+        ws.Name = nm
+    End If
+    Set SvcSheet = ws
+End Function
+
+Function SvcLastRow(ws As Worksheet) As Long
+    Dim m As Long, col As Long, r As Long
+    m = 1
+    For col = 1 To 3
+        r = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+        If r > m Then m = r
+    Next col
+    SvcLastRow = m
+End Function
+
+Function SvcNorm(s As String) As String
+    ' 全角→半角、区切り文字をカンマに統一
+    Dim t As String
+    t = Replace(s, "、", ",")
+    t = StrConv(t, vbNarrow)
+    t = Replace(t, "､", ",")
+    t = Replace(t, ";", ",")
+    t = Replace(t, vbTab, ",")
+    t = Replace(t, vbCr, ",")
+    t = Replace(t, vbLf, ",")
+    SvcNorm = t
+End Function
+
+Function SvcPortOf(s As String) As String
+    ' "tcp/22"→"22"、"22"→"22"、それ以外はそのまま（サービス名として扱う）
+    Dim t As String
+    t = Trim(StrConv(s, vbNarrow))
+    If InStr(t, "/") > 0 Then t = Trim(Split(t, "/")(UBound(Split(t, "/"))))
+    SvcPortOf = t
+End Function
+
+Sub SetupSvcSheets()
+    Dim ws As Worksheet, ws2 As Worksheet
+    Set ws = SvcSheet("グループ一覧", True)
+    If SvcText(ws.Cells(1, 1)) = "" Then
         ws.Cells(1, 1).Value = "グループ名"
         ws.Cells(1, 2).Value = "メンバー（サービスオブジェクト）"
         ws.Cells(1, 3).Value = "ポート（任意）"
         ws.Rows(1).Font.Bold = True
     End If
-    Dim ws2 As Worksheet
-    On Error Resume Next
-    Set ws2 = Worksheets("検索")
-    On Error GoTo 0
-    If ws2 Is Nothing Then
-        Set ws2 = Worksheets.Add
-        ws2.Name = "検索"
-        ws2.Cells(1, 1).Value = "調べたいサービス名 or グループ名"
+    Set ws2 = SvcSheet("検索", True)
+    If SvcText(ws2.Cells(1, 1)) = "" Then
+        ws2.Cells(1, 1).Value = "調べたいポート or サービス名（例 22,80 / SSH,HTTP）"
         ws2.Cells(1, 1).Font.Bold = True
     End If
-    MsgBox "グループ一覧と検索シートを用意しました"
 End Sub
 
-Function GroupLastRow(ws As Worksheet) As Long
-    GroupLastRow = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
-    If GroupLastRow < 2 Then GroupLastRow = 2
-End Function
-
-Sub SearchService()
-    Dim ws As Worksheet, out As Worksheet
-    Set ws = Worksheets("グループ一覧")
-    Set out = Worksheets("検索")
-    Dim target As String
-    target = Trim(out.Cells(2, 1).Value)
-    If target = "" Then
-        MsgBox "検索シートのA2にサービス名を入れてください"
-        Exit Sub
-    End If
-    out.Range("A4:Z1000").Clear
-    Dim groups As Object
-    Set groups = CreateObject("Scripting.Dictionary")
-    Dim r As Long
-    For r = 2 To GroupLastRow(ws)
-        If StrComp(Trim(ws.Cells(r, 2).Value), target, vbTextCompare) = 0 Then
-            groups(CStr(ws.Cells(r, 1).Value)) = 1
-        End If
-    Next r
-    Dim o As Long
-    o = 4
-    If groups.Count = 0 Then
-        out.Cells(o, 1).Value = target & " が入っているグループはありません（未登録かも）"
-        Exit Sub
-    End If
-    out.Cells(o, 1).Value = target & " が入っているグループ: " & groups.Count & "個"
-    out.Cells(o, 1).Font.Bold = True
-    o = o + 2
-    Dim g As Variant
-    For Each g In groups.Keys
-        out.Cells(o, 1).Value = "■ " & g
-        out.Cells(o, 1).Font.Bold = True
-        o = o + 1
-        For r = 2 To GroupLastRow(ws)
-            If StrComp(Trim(ws.Cells(r, 1).Value), CStr(g), vbTextCompare) = 0 Then
-                out.Cells(o, 2).Value = ws.Cells(r, 2).Value
-                out.Cells(o, 3).Value = ws.Cells(r, 3).Value
-                o = o + 1
-            End If
-        Next r
-        o = o + 1
-    Next g
-    out.Columns.AutoFit
+Sub SvcEnsureButton()
+    Dim ws As Worksheet, i As Long
+    Set ws = SvcSheet("検索", True)
+    For i = ws.Buttons.Count To 1 Step -1
+        If ws.Buttons(i).OnAction = "SearchByPortsSystem" Then ws.Buttons(i).Delete
+    Next i
+    Dim btn As Button
+    Set btn = ws.Buttons.Add(220, 20, 120, 32)
+    btn.Caption = "検索"
+    btn.OnAction = "SearchByPortsSystem"
 End Sub
 
-Sub SearchGroup()
-    Dim ws As Worksheet, out As Worksheet
-    Set ws = Worksheets("グループ一覧")
-    Set out = Worksheets("検索")
-    Dim target As String
-    target = Trim(out.Cells(2, 1).Value)
-    If target = "" Then
-        MsgBox "検索シートのA2にグループ名を入れてください"
-        Exit Sub
-    End If
-    out.Range("A4:Z1000").Clear
-    Dim o As Long, r As Long, cnt As Long
-    o = 4
-    out.Cells(o, 1).Value = "■ " & target & " の中身"
-    out.Cells(o, 1).Font.Bold = True
-    o = o + 1
-    For r = 2 To GroupLastRow(ws)
-        If StrComp(Trim(ws.Cells(r, 1).Value), target, vbTextCompare) = 0 Then
-            out.Cells(o, 2).Value = ws.Cells(r, 2).Value
-            out.Cells(o, 3).Value = ws.Cells(r, 3).Value
-            o = o + 1
-            cnt = cnt + 1
-        End If
-    Next r
-    If cnt = 0 Then out.Cells(o, 1).Value = "そのグループは未登録です"
-    out.Columns.AutoFit
+Sub AddSearchButton()
+    Call SetupSvcSheets
+    Call SvcEnsureButton
+    MsgBox "検索ボタンを付けました"
 End Sub
 
-' --- 逆引き: ポートからグループ名を探す ---
-' 検索シートのA2にポートをカンマ区切りで入れる（例: 22,80）
-' Alt+F8 → SearchByPortsSystem
-' 入力ポートを全部含むグループを出す。完全一致（余分なメンバーなし）を先に表示する。
-Sub SearchByPortsSystem()
-    Dim ws As Worksheet, out As Worksheet
-    Set ws = Worksheets("グループ一覧")
-    Set out = Worksheets("検索")
-    Dim target As String
-    target = Trim(out.Cells(2, 1).Value)
-    If target = "" Then
-        MsgBox "検索シートのA2にポートをカンマ区切りで入れてください（例 22,80）"
-        Exit Sub
-    End If
-    Dim want As Object
-    Set want = CreateObject("Scripting.Dictionary")
-    Dim p As Variant
-    For Each p In Split(target, ",")
-        want(Trim(CStr(p))) = 1
-    Next p
-    ' サービス名（SSH等）で入力されたらポート番号に変換する
-    Dim rr As Long, key As Variant, converted As Object
-    Set converted = CreateObject("Scripting.Dictionary")
-    For Each key In want.Keys
-        If IsNumeric(key) Then
-            converted(CStr(key)) = 1
-        Else
-            For rr = 2 To GroupLastRow(ws)
-                If StrComp(Trim(ws.Cells(rr, 2).Value), CStr(key), vbTextCompare) = 0 Then
-                    Dim pp As String
-                    pp = Trim(ws.Cells(rr, 3).Value)
-                    If InStr(pp, "/") > 0 Then pp = Trim(Split(pp, "/")(1))
-                    If pp <> "" Then converted(pp) = 1
-                    Exit For
-                End If
-            Next rr
-        End If
-    Next key
-    Set want = converted
-    ' グループごとのポート集合を作る（C列 tcp/22 から数字だけ取り出す）
-    Dim grpPorts As Object, grpMembers As Object
-    Set grpPorts = CreateObject("Scripting.Dictionary")
-    Set grpMembers = CreateObject("Scripting.Dictionary")
-    Dim r As Long
-    For r = 2 To GroupLastRow(ws)
-        Dim g As String, port As String
-        g = Trim(ws.Cells(r, 1).Value)
-        port = Trim(ws.Cells(r, 3).Value)
-        If InStr(port, "/") > 0 Then port = Trim(Split(port, "/")(1))
-        If g = "" Then GoTo NextR
-        If Not grpPorts.Exists(g) Then
-            Set grpPorts(g) = CreateObject("Scripting.Dictionary")
-            grpMembers(g) = ""
-        End If
-        If port <> "" Then grpPorts(g)(port) = 1
-        grpMembers(g) = grpMembers(g) & ws.Cells(r, 2).Value & " (" & ws.Cells(r, 3).Value & ")  "
-NextR:
-    Next r
-    ' 結果は新しいシート「結果」に出す
-    Dim res As Worksheet
-    On Error Resume Next
-    Set res = Worksheets("結果")
-    On Error GoTo 0
-    If res Is Nothing Then
-        Set res = Worksheets.Add
-        res.Name = "結果"
-    End If
-    Set out = res
-    Dim o As Long
-    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
-    If o < 3 Then o = 1
-    out.Cells(o, 1).Value = "ポート " & target & " を含むグループ"
-    out.Cells(o, 1).Font.Bold = True
-    o = o + 2
-    Dim exact As String, partial As String
-    Dim gk As Variant, wk As Variant
-    For Each gk In grpPorts.Keys
-        Dim ok As Boolean
-        ok = True
-        For Each wk In want.Keys
-            If Not grpPorts(gk).Exists(CStr(wk)) Then ok = False
-        Next wk
-        If ok Then
-            If grpPorts(gk).Count = want.Count Then
-                exact = exact & "■ " & gk & "（完全一致）: " & grpMembers(gk) & vbCrLf
-            Else
-                partial = partial & "■ " & gk & "（他にもメンバーあり）: " & grpMembers(gk) & vbCrLf
-            End If
-        End If
-    Next gk
-    If exact = "" And partial = "" Then
-        out.Cells(o, 1).Value = "該当グループなし（新規作成が必要かも）"
-    Else
-        If exact <> "" Then
-            out.Cells(o, 1).Value = exact
-            o = o + 3
-        End If
-        If partial <> "" Then out.Cells(o, 1).Value = partial
-    End If
-    out.Columns.AutoFit
-End Sub
-
-' --- データベース叩き台 ---
-' Alt+F8 → SetupDatabaseSystem を実行すると、見出し・サンプル行・入力規則付きの表ができる
 Sub SetupDatabaseSystem()
     Call SetupSvcSheets
     Dim ws As Worksheet
@@ -226,34 +105,276 @@ Sub SetupDatabaseSystem()
     ws.Rows(1).Font.Bold = True
     ws.Rows(1).Interior.Color = RGB(31, 58, 95)
     ws.Rows(1).Font.Color = RGB(255, 255, 255)
-    Dim sample As Variant
-    sample = Array( _
-        Array("SSH_HTTP", "SSH", "tcp/22"), _
-        Array("SSH_HTTP", "HTTP", "tcp/80"), _
-        Array("SSH_HTTPS", "SSH", "tcp/22"), _
-        Array("SSH_HTTPS", "HTTPS", "tcp/443"), _
-        Array("WEB", "HTTP", "tcp/80"), _
-        Array("WEB", "HTTPS", "tcp/443"))
-    Dim i As Long
-    For i = 0 To UBound(sample)
-        ws.Cells(i + 2, 1).Value = sample(i)(0)
-        ws.Cells(i + 2, 2).Value = sample(i)(1)
-        ws.Cells(i + 2, 3).Value = sample(i)(2)
-    Next i
+    ' サンプルは表が空の時だけ入れる（実データを上書きしない）
+    If SvcLastRow(ws) < 2 Then
+        Dim sample As Variant, i As Long
+        sample = Array( _
+            Array("SSH_HTTP", "SSH", "tcp/22"), _
+            Array("SSH_HTTP", "HTTP", "tcp/80"), _
+            Array("SSH_HTTPS", "SSH", "tcp/22"), _
+            Array("SSH_HTTPS", "HTTPS", "tcp/443"), _
+            Array("WEB", "HTTP", "tcp/80"), _
+            Array("WEB", "HTTPS", "tcp/443"))
+        For i = 0 To UBound(sample)
+            ws.Cells(i + 2, 1).Value = sample(i)(0)
+            ws.Cells(i + 2, 2).Value = sample(i)(1)
+            ws.Cells(i + 2, 3).Value = sample(i)(2)
+        Next i
+    End If
     ws.Columns("A:C").AutoFit
-    ws.Range("A1:C1").AutoFilter
-    ws.Activate
-    MsgBox "データベースの叩き台を作りました。サンプル行を消して実データを入れてください"
+    Call SvcEnsureButton
+    Worksheets("検索").Activate
+    MsgBox "用意できました。グループ一覧に実データを入れて、検索シートA2にポートを入れて検索ボタンを押してください"
 End Sub
 
-' --- 検索シートにボタンを付ける ---
-' Alt+F8 → AddSearchButton を1回実行すると、検索シートに「検索」ボタンができる
-Sub AddSearchButton()
-    Dim ws As Worksheet
-    Set ws = Worksheets("検索")
-    Dim btn As Button
-    Set btn = ws.Buttons.Add(220, 20, 120, 32)
-    btn.Caption = "検索"
-    btn.OnAction = "SearchByPortsSystem"
-    MsgBox "検索ボタンを付けました"
+Sub SearchService()
+    On Error GoTo ErrH
+    Dim ws As Worksheet, out As Worksheet
+    Set ws = SvcSheet("グループ一覧", False)
+    Set out = SvcSheet("検索", False)
+    If ws Is Nothing Or out Is Nothing Then
+        MsgBox "先に SetupDatabaseSystem を実行してください"
+        Exit Sub
+    End If
+    Dim target As String
+    target = SvcText(out.Cells(2, 1))
+    If target = "" Then
+        MsgBox "検索シートのA2にサービス名を入れてください"
+        Exit Sub
+    End If
+    out.Range("A4:C10000").Clear
+    Dim gnames() As String, gcnt As Long
+    ReDim gnames(1 To 1000)
+    Dim r As Long, curG As String, i As Long, dup As Boolean
+    curG = ""
+    For r = 2 To SvcLastRow(ws)
+        If SvcText(ws.Cells(r, 1)) <> "" Then curG = SvcText(ws.Cells(r, 1))
+        If curG <> "" And StrComp(SvcText(ws.Cells(r, 2)), target, vbTextCompare) = 0 Then
+            dup = False
+            For i = 1 To gcnt
+                If StrComp(gnames(i), curG, vbTextCompare) = 0 Then dup = True
+            Next i
+            If Not dup Then
+                gcnt = gcnt + 1
+                If gcnt > UBound(gnames) Then
+                    ReDim Preserve gnames(1 To gcnt + 1000)
+                End If
+                gnames(gcnt) = curG
+            End If
+        End If
+    Next r
+    Dim o As Long
+    o = 4
+    If gcnt = 0 Then
+        out.Cells(o, 1).Value = target & " が入っているグループはありません（未登録かも）"
+        Exit Sub
+    End If
+    out.Cells(o, 1).Value = target & " が入っているグループ: " & gcnt & "個"
+    out.Cells(o, 1).Font.Bold = True
+    o = o + 2
+    For i = 1 To gcnt
+        out.Cells(o, 1).Value = "■ " & gnames(i)
+        out.Cells(o, 1).Font.Bold = True
+        o = o + 1
+        curG = ""
+        For r = 2 To SvcLastRow(ws)
+            If SvcText(ws.Cells(r, 1)) <> "" Then curG = SvcText(ws.Cells(r, 1))
+            If StrComp(curG, gnames(i), vbTextCompare) = 0 And SvcText(ws.Cells(r, 2)) <> "" Then
+                out.Cells(o, 2).Value = SvcText(ws.Cells(r, 2))
+                out.Cells(o, 3).Value = SvcText(ws.Cells(r, 3))
+                o = o + 1
+            End If
+        Next r
+        o = o + 1
+    Next i
+    out.Columns("A:C").AutoFit
+    Exit Sub
+ErrH:
+    MsgBox "エラー " & Err.Number & ": " & Err.Description
+End Sub
+
+Sub SearchGroup()
+    On Error GoTo ErrH
+    Dim ws As Worksheet, out As Worksheet
+    Set ws = SvcSheet("グループ一覧", False)
+    Set out = SvcSheet("検索", False)
+    If ws Is Nothing Or out Is Nothing Then
+        MsgBox "先に SetupDatabaseSystem を実行してください"
+        Exit Sub
+    End If
+    Dim target As String
+    target = SvcText(out.Cells(2, 1))
+    If target = "" Then
+        MsgBox "検索シートのA2にグループ名を入れてください"
+        Exit Sub
+    End If
+    out.Range("A4:C10000").Clear
+    Dim o As Long, r As Long, cnt As Long, curG As String
+    o = 4
+    out.Cells(o, 1).Value = "■ " & target & " の中身"
+    out.Cells(o, 1).Font.Bold = True
+    o = o + 1
+    curG = ""
+    For r = 2 To SvcLastRow(ws)
+        If SvcText(ws.Cells(r, 1)) <> "" Then curG = SvcText(ws.Cells(r, 1))
+        If StrComp(curG, target, vbTextCompare) = 0 And SvcText(ws.Cells(r, 2)) <> "" Then
+            out.Cells(o, 2).Value = SvcText(ws.Cells(r, 2))
+            out.Cells(o, 3).Value = SvcText(ws.Cells(r, 3))
+            o = o + 1
+            cnt = cnt + 1
+        End If
+    Next r
+    If cnt = 0 Then out.Cells(o, 1).Value = "そのグループは未登録です"
+    out.Columns("A:C").AutoFit
+    Exit Sub
+ErrH:
+    MsgBox "エラー " & Err.Number & ": " & Err.Description
+End Sub
+
+' --- 逆引き: ポート／サービス名からグループ名を探す ---
+Sub SearchByPortsSystem()
+    On Error GoTo ErrH
+    Dim ws As Worksheet, out As Worksheet, res As Worksheet
+    Set ws = SvcSheet("グループ一覧", False)
+    Set out = SvcSheet("検索", False)
+    If ws Is Nothing Or out Is Nothing Then
+        MsgBox "先に SetupDatabaseSystem を実行してください"
+        Exit Sub
+    End If
+    Dim target As String
+    target = SvcText(out.Cells(2, 1))
+    If target = "" Then
+        MsgBox "検索シートのA2にポートかサービス名を入れてください（例 22,80 / SSH,HTTP）"
+        Exit Sub
+    End If
+    Dim lastR As Long
+    lastR = SvcLastRow(ws)
+    ' 入力をポート番号の集合に解決する（配列で保持）
+    Dim want() As String, wantCnt As Long
+    ReDim want(1 To 100)
+    Dim p As Variant, key As String, r As Long, unknown As String, i As Long
+    Dim found As Boolean, dup As Boolean, pp As String
+    For Each p In Split(SvcNorm(target), ",")
+        key = Trim(CStr(p))
+        If key <> "" Then
+            pp = SvcPortOf(key)
+            If IsNumeric(pp) And pp <> "" Then
+                dup = False
+                For i = 1 To wantCnt
+                    If want(i) = pp Then dup = True
+                Next i
+                If Not dup Then
+                    wantCnt = wantCnt + 1
+                    If wantCnt > UBound(want) Then
+                        ReDim Preserve want(1 To wantCnt + 100)
+                    End If
+                    want(wantCnt) = pp
+                End If
+            Else
+                found = False
+                For r = 2 To lastR
+                    If StrComp(SvcText(ws.Cells(r, 2)), key, vbTextCompare) = 0 Then
+                        pp = SvcPortOf(SvcText(ws.Cells(r, 3)))
+                        If IsNumeric(pp) And pp <> "" Then
+                            found = True
+                            dup = False
+                            For i = 1 To wantCnt
+                                If want(i) = pp Then dup = True
+                            Next i
+                            If Not dup Then
+                                wantCnt = wantCnt + 1
+                                If wantCnt > UBound(want) Then
+                                    ReDim Preserve want(1 To wantCnt + 100)
+                                End If
+                                want(wantCnt) = pp
+                            End If
+                        End If
+                    End If
+                Next r
+                If Not found Then unknown = unknown & key & " "
+            End If
+        End If
+    Next p
+    If wantCnt = 0 Then
+        MsgBox "ポートに変換できませんでした: " & unknown & vbCrLf & "グループ一覧のC列にポートが入っているか確認してください"
+        Exit Sub
+    End If
+    ' グループごとのポート集合（グループ名の空欄は上の行を引き継ぐ）
+    Dim gnames() As String, gports() As String, gpcnt() As Long, gtext() As String, gcnt As Long
+    ReDim gnames(1 To 1000): ReDim gports(1 To 1000): ReDim gpcnt(1 To 1000): ReDim gtext(1 To 1000)
+    Dim curG As String, mem As String, port As String, gi As Long
+    curG = ""
+    For r = 2 To lastR
+        If SvcText(ws.Cells(r, 1)) <> "" Then curG = SvcText(ws.Cells(r, 1))
+        mem = SvcText(ws.Cells(r, 2))
+        port = SvcPortOf(SvcText(ws.Cells(r, 3)))
+        If curG <> "" And mem <> "" Then
+            gi = 0
+            For i = 1 To gcnt
+                If StrComp(gnames(i), curG, vbTextCompare) = 0 Then gi = i
+            Next i
+            If gi = 0 Then
+                gcnt = gcnt + 1
+                If gcnt > UBound(gnames) Then
+                    ReDim Preserve gnames(1 To gcnt + 1000)
+                    ReDim Preserve gports(1 To gcnt + 1000)
+                    ReDim Preserve gpcnt(1 To gcnt + 1000)
+                    ReDim Preserve gtext(1 To gcnt + 1000)
+                End If
+                gi = gcnt
+                gnames(gi) = curG
+                gports(gi) = ","
+                gpcnt(gi) = 0
+                gtext(gi) = ""
+            End If
+            If IsNumeric(port) And port <> "" Then
+                If InStr(gports(gi), "," & port & ",") = 0 Then
+                    gports(gi) = gports(gi) & port & ","
+                    gpcnt(gi) = gpcnt(gi) + 1
+                End If
+            End If
+            gtext(gi) = gtext(gi) & mem & " (" & SvcText(ws.Cells(r, 3)) & ")  "
+        End If
+    Next r
+    Set res = SvcSheet("結果", True)
+    Dim o As Long
+    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
+    If o < 3 Then o = 1
+    res.Cells(o, 1).Value = "ポート " & target & " を含むグループ"
+    res.Cells(o, 1).Font.Bold = True
+    o = o + 1
+    If unknown <> "" Then
+        res.Cells(o, 1).Value = "※変換できなかった入力: " & unknown
+        o = o + 1
+    End If
+    Dim ok As Boolean, hit As Long, pass As Long, wi As Long
+    For pass = 1 To 2
+        For gi = 1 To gcnt
+            ok = True
+            For wi = 1 To wantCnt
+                If InStr(gports(gi), "," & want(wi) & ",") = 0 Then ok = False
+            Next wi
+            If ok Then
+                If pass = 1 And gpcnt(gi) = wantCnt Then
+                    res.Cells(o, 1).Value = "■ " & gnames(gi) & "（完全一致）"
+                    res.Cells(o, 2).Value = gtext(gi)
+                    o = o + 1
+                    hit = hit + 1
+                ElseIf pass = 2 And gpcnt(gi) <> wantCnt Then
+                    res.Cells(o, 1).Value = "■ " & gnames(gi) & "（他にもメンバーあり）"
+                    res.Cells(o, 2).Value = gtext(gi)
+                    o = o + 1
+                    hit = hit + 1
+                End If
+            End If
+        Next gi
+    Next pass
+    If hit = 0 Then res.Cells(o, 1).Value = "該当グループなし（新規作成が必要かも）"
+    res.Columns("A").AutoFit
+    If res.Columns("A").ColumnWidth > 60 Then res.Columns("A").ColumnWidth = 60
+    res.Columns("B").ColumnWidth = 80
+    res.Activate
+    Exit Sub
+ErrH:
+    MsgBox "エラー " & Err.Number & ": " & Err.Description
 End Sub

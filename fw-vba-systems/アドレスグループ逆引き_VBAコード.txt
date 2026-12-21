@@ -1,180 +1,277 @@
-' アドレスグループ逆引きシステム VBA
+' アドレスグループ逆引きシステム VBA（修正版 2026-12-21）
 ' 使い方:
 ' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
 ' 2. Alt+F8 → SetupAddressDatabaseSystem を実行（DB叩き台と検索ボタンができる）
-' 3. 「アドレスグループ一覧」に1行1メンバーでコツコツ入力
-' 4. 「検索」シートA2にグループ名を入れて「検索」ボタン
-' 5. 結果シートに、そのグループのアドレスオブジェクトが追記表示される
-' （逆にオブジェクト/IPから所属グループを引く時は Alt+F8 → SearchAddressSystem）
+' 3. 「アドレスグループ一覧」に1行1メンバーで入力（グループ名は最初の行だけでもOK）
+' 4. 「検索」シートA2にグループ名を入れて「検索」ボタン → 結果シートにアドレスオブジェクトが出る
+' （逆にオブジェクト名/IPから所属グループを引く時は Alt+F8 → SearchAddressSystem）
 
-Sub SetupAddressDatabaseSystem()
+Function AddrText(c As Range) As String
+    If IsError(c.Value) Then
+        AddrText = ""
+    ElseIf IsEmpty(c.Value) Then
+        AddrText = ""
+    Else
+        AddrText = Trim(CStr(c.Value))
+    End If
+End Function
+
+Function AddrSheet(nm As String, createIt As Boolean) As Worksheet
     Dim ws As Worksheet
     On Error Resume Next
-    Set ws = Worksheets("アドレスグループ一覧")
+    Set ws = Worksheets(nm)
     On Error GoTo 0
-    If ws Is Nothing Then
-        Set ws = Worksheets.Add
-        ws.Name = "アドレスグループ一覧"
+    If ws Is Nothing And createIt Then
+        Set ws = Worksheets.Add(After:=Worksheets(Worksheets.Count))
+        ws.Name = nm
     End If
+    Set AddrSheet = ws
+End Function
+
+Function AddrLastRow(ws As Worksheet) As Long
+    Dim m As Long, col As Long, r As Long
+    m = 1
+    For col = 1 To 3
+        r = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+        If r > m Then m = r
+    Next col
+    AddrLastRow = m
+End Function
+
+Function AddrNormIP(s As String) As String
+    ' 10.0.0.11 と 10.0.0.11/32 を同一視する
+    Dim t As String
+    t = Trim(StrConv(s, vbNarrow))
+    If Right(t, 3) = "/32" Then t = Left(t, Len(t) - 3)
+    AddrNormIP = t
+End Function
+
+Sub SetupAddressDatabaseSystem()
+    Dim ws As Worksheet, ws2 As Worksheet
+    Set ws = AddrSheet("アドレスグループ一覧", True)
     ws.Cells(1, 1).Value = "グループ名"
     ws.Cells(1, 2).Value = "メンバー（アドレスオブジェクト）"
     ws.Cells(1, 3).Value = "IPアドレス"
     ws.Rows(1).Font.Bold = True
     ws.Rows(1).Interior.Color = RGB(31, 58, 95)
     ws.Rows(1).Font.Color = RGB(255, 255, 255)
-    Dim sample As Variant
-    sample = Array( _
-        Array("GRP_SERVERS", "SRV_WEB01", "10.0.0.11/32"), _
-        Array("GRP_SERVERS", "SRV_DB01", "10.0.0.21/32"), _
-        Array("GRP_WEB", "SRV_WEB01", "10.0.0.11/32"), _
-        Array("GRP_WEB", "SRV_WEB02", "10.0.0.12/32"))
-    Dim i As Long
-    For i = 0 To UBound(sample)
-        ws.Cells(i + 2, 1).Value = sample(i)(0)
-        ws.Cells(i + 2, 2).Value = sample(i)(1)
-        ws.Cells(i + 2, 3).Value = sample(i)(2)
-    Next i
-    ws.Columns.AutoFit
-    Dim ws2 As Worksheet
-    On Error Resume Next
-    Set ws2 = Worksheets("検索")
-    On Error GoTo 0
-    If ws2 Is Nothing Then
-        Set ws2 = Worksheets.Add
-        ws2.Name = "検索"
+    ' サンプルは表が空の時だけ（実データを上書きしない）
+    If AddrLastRow(ws) < 2 Then
+        Dim sample As Variant, i As Long
+        sample = Array( _
+            Array("GRP_SERVERS", "SRV_WEB01", "10.0.0.11/32"), _
+            Array("GRP_SERVERS", "SRV_DB01", "10.0.0.21/32"), _
+            Array("GRP_WEB", "SRV_WEB01", "10.0.0.11/32"), _
+            Array("GRP_WEB", "SRV_WEB02", "10.0.0.12/32"))
+        For i = 0 To UBound(sample)
+            ws.Cells(i + 2, 1).Value = sample(i)(0)
+            ws.Cells(i + 2, 2).Value = sample(i)(1)
+            ws.Cells(i + 2, 3).Value = sample(i)(2)
+        Next i
+    End If
+    ws.Columns("A:C").AutoFit
+    Set ws2 = AddrSheet("検索", True)
+    If AddrText(ws2.Cells(1, 1)) = "" Then
         ws2.Cells(1, 1).Value = "調べたいグループ名"
         ws2.Cells(1, 1).Font.Bold = True
-        Dim btn As Button
-        Set btn = ws2.Buttons.Add(20, 60, 120, 32)
-        btn.Caption = "検索"
-        btn.OnAction = "SearchAddressGroupSystem"
     End If
+    ' ボタンはシートが既にあっても必ず付け直す（重複は消す）
+    Dim j As Long
+    For j = ws2.Buttons.Count To 1 Step -1
+        If ws2.Buttons(j).OnAction = "SearchAddressGroupSystem" Then ws2.Buttons(j).Delete
+    Next j
+    Dim btn As Button
+    Set btn = ws2.Buttons.Add(20, 60, 120, 32)
+    btn.Caption = "検索"
+    btn.OnAction = "SearchAddressGroupSystem"
+    ws2.Activate
     MsgBox "アドレスグループ一覧と検索シートを用意しました"
 End Sub
 
 Sub SearchAddressSystem()
+    On Error GoTo ErrH
     Dim ws As Worksheet, out As Worksheet, res As Worksheet
-    Set ws = Worksheets("アドレスグループ一覧")
-    Set out = Worksheets("検索")
+    Set ws = AddrSheet("アドレスグループ一覧", False)
+    Set out = AddrSheet("検索", False)
+    If ws Is Nothing Or out Is Nothing Then
+        MsgBox "先に SetupAddressDatabaseSystem を実行してください"
+        Exit Sub
+    End If
     Dim target As String
-    target = Trim(out.Cells(2, 1).Value)
+    target = AddrText(out.Cells(2, 1))
     If target = "" Then
         MsgBox "検索シートのA2にアドレスオブジェクト名かIPを入れてください"
         Exit Sub
     End If
     Dim lastR As Long
-    lastR = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
-    ' 入力をメンバー名の集合に解決（IP入力ならメンバー名に変換）
-    Dim want As Object
-    Set want = CreateObject("Scripting.Dictionary")
-    Dim p As Variant, r As Long
-    For Each p In Split(target, ",")
-        Dim key As String
+    lastR = AddrLastRow(ws)
+    Dim want() As String, wantCnt As Long
+    ReDim want(1 To 100)
+    Dim p As Variant, r As Long, key As String, found As Boolean, norm As String, i As Long, dup As Boolean
+    norm = Replace(target, "、", ",")
+    norm = StrConv(norm, vbNarrow)
+    norm = Replace(Replace(norm, "､", ","), ";", ",")
+    For Each p In Split(norm, ",")
         key = Trim(CStr(p))
-        Dim found As Boolean
-        found = False
-        For r = 2 To lastR
-            If StrComp(Trim(ws.Cells(r, 3).Value), key, vbTextCompare) = 0 Then
-                want(CStr(ws.Cells(r, 2).Value)) = 1
-                found = True
+        If key <> "" Then
+            found = False
+            For r = 2 To lastR
+                If StrComp(AddrNormIP(AddrText(ws.Cells(r, 3))), AddrNormIP(key), vbTextCompare) = 0 Then
+                    If AddrText(ws.Cells(r, 2)) <> "" Then
+                        found = True
+                        dup = False
+                        For i = 1 To wantCnt
+                            If StrComp(want(i), AddrText(ws.Cells(r, 2)), vbTextCompare) = 0 Then dup = True
+                        Next i
+                        If Not dup Then
+                            wantCnt = wantCnt + 1
+                            If wantCnt > UBound(want) Then
+                                ReDim Preserve want(1 To wantCnt + 100)
+                            End If
+                            want(wantCnt) = AddrText(ws.Cells(r, 2))
+                        End If
+                    End If
+                End If
+            Next r
+            If Not found Then
+                dup = False
+                For i = 1 To wantCnt
+                    If StrComp(want(i), key, vbTextCompare) = 0 Then dup = True
+                Next i
+                If Not dup Then
+                    wantCnt = wantCnt + 1
+                    If wantCnt > UBound(want) Then
+                        ReDim Preserve want(1 To wantCnt + 100)
+                    End If
+                    want(wantCnt) = key
+                End If
             End If
-        Next r
-        If Not found Then want(key) = 1
-    Next p
-    ' グループごとのメンバー集合
-    Dim grpMembers As Object, grpText As Object
-    Set grpMembers = CreateObject("Scripting.Dictionary")
-    Set grpText = CreateObject("Scripting.Dictionary")
-    For r = 2 To lastR
-        Dim g As String
-        g = Trim(ws.Cells(r, 1).Value)
-        If g = "" Then GoTo NextR
-        If Not grpMembers.Exists(g) Then
-            Set grpMembers(g) = CreateObject("Scripting.Dictionary")
-            grpText(g) = ""
         End If
-        grpMembers(g)(CStr(ws.Cells(r, 2).Value)) = 1
-        grpText(g) = grpText(g) & ws.Cells(r, 2).Value & " (" & ws.Cells(r, 3).Value & ")  "
-NextR:
+    Next p
+    Dim gnames() As String, gmem() As String, gmcnt() As Long, gtext() As String, gcnt As Long
+    ReDim gnames(1 To 1000): ReDim gmem(1 To 1000): ReDim gmcnt(1 To 1000): ReDim gtext(1 To 1000)
+    Dim curG As String, mem As String, gi As Long
+    curG = ""
+    For r = 2 To lastR
+        If AddrText(ws.Cells(r, 1)) <> "" Then curG = AddrText(ws.Cells(r, 1))
+        mem = AddrText(ws.Cells(r, 2))
+        If curG <> "" And mem <> "" Then
+            gi = 0
+            For i = 1 To gcnt
+                If StrComp(gnames(i), curG, vbTextCompare) = 0 Then gi = i
+            Next i
+            If gi = 0 Then
+                gcnt = gcnt + 1
+                If gcnt > UBound(gnames) Then
+                    ReDim Preserve gnames(1 To gcnt + 1000)
+                    ReDim Preserve gmem(1 To gcnt + 1000)
+                    ReDim Preserve gmcnt(1 To gcnt + 1000)
+                    ReDim Preserve gtext(1 To gcnt + 1000)
+                End If
+                gi = gcnt
+                gnames(gi) = curG
+                gmem(gi) = Chr(1)
+                gmcnt(gi) = 0
+                gtext(gi) = ""
+            End If
+            If InStr(1, gmem(gi), Chr(1) & mem & Chr(1), vbTextCompare) = 0 Then
+                gmem(gi) = gmem(gi) & mem & Chr(1)
+                gmcnt(gi) = gmcnt(gi) + 1
+            End If
+            gtext(gi) = gtext(gi) & mem & " (" & AddrText(ws.Cells(r, 3)) & ")  "
+        End If
     Next r
-    On Error Resume Next
-    Set res = Worksheets("結果")
-    On Error GoTo 0
-    If res Is Nothing Then
-        Set res = Worksheets.Add
-        res.Name = "結果"
-    End If
+    Set res = AddrSheet("結果", True)
     Dim o As Long
     o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
     If o < 3 Then o = 1
     res.Cells(o, 1).Value = target & " を含むアドレスグループ"
     res.Cells(o, 1).Font.Bold = True
-    o = o + 2
-    Dim exact As String, partial As String
-    Dim gk As Variant, wk As Variant
-    For Each gk In grpMembers.Keys
-        Dim ok As Boolean
-        ok = True
-        For Each wk In want.Keys
-            If Not grpMembers(gk).Exists(CStr(wk)) Then ok = False
-        Next wk
-        If ok Then
-            If grpMembers(gk).Count = want.Count Then
-                exact = exact & "■ " & gk & "（完全一致）: " & grpText(gk) & vbCrLf
-            Else
-                partial = partial & "■ " & gk & "（他にもメンバーあり）: " & grpText(gk) & vbCrLf
+    o = o + 1
+    Dim ok As Boolean, hit As Long, pass As Long, wi As Long
+    For pass = 1 To 2
+        For gi = 1 To gcnt
+            ok = True
+            For wi = 1 To wantCnt
+                If InStr(1, gmem(gi), Chr(1) & want(wi) & Chr(1), vbTextCompare) = 0 Then ok = False
+            Next wi
+            If ok Then
+                If pass = 1 And gmcnt(gi) = wantCnt Then
+                    res.Cells(o, 1).Value = "■ " & gnames(gi) & "（完全一致）"
+                    res.Cells(o, 2).Value = gtext(gi)
+                    o = o + 1
+                    hit = hit + 1
+                ElseIf pass = 2 And gmcnt(gi) <> wantCnt Then
+                    res.Cells(o, 1).Value = "■ " & gnames(gi) & "（他にもメンバーあり）"
+                    res.Cells(o, 2).Value = gtext(gi)
+                    o = o + 1
+                    hit = hit + 1
+                End If
             End If
-        End If
-    Next gk
-    If exact = "" And partial = "" Then
-        res.Cells(o, 1).Value = "該当グループなし（新規作成が必要かも）"
-    Else
-        If exact <> "" Then
-            res.Cells(o, 1).Value = exact
-            o = o + 3
-        End If
-        If partial <> "" Then res.Cells(o, 1).Value = partial
-    End If
-    res.Columns.AutoFit
+        Next gi
+    Next pass
+    If hit = 0 Then res.Cells(o, 1).Value = "該当グループなし（新規作成が必要かも）"
+    res.Columns("A").AutoFit
+    If res.Columns("A").ColumnWidth > 60 Then res.Columns("A").ColumnWidth = 60
+    res.Columns("B").ColumnWidth = 80
     res.Activate
+    Exit Sub
+ErrH:
+    MsgBox "エラー " & Err.Number & ": " & Err.Description
 End Sub
 
-' --- グループ名からアドレスオブジェクトを出す ---
-' 検索シートA2にグループ名を入れて Alt+F8 → SearchAddressGroupSystem
+' --- グループ名からアドレスオブジェクトを出す（ボタン接続先） ---
 Sub SearchAddressGroupSystem()
+    On Error GoTo ErrH
     Dim ws As Worksheet, out As Worksheet, res As Worksheet
-    Set ws = Worksheets("アドレスグループ一覧")
-    Set out = Worksheets("検索")
+    Set ws = AddrSheet("アドレスグループ一覧", False)
+    Set out = AddrSheet("検索", False)
+    If ws Is Nothing Or out Is Nothing Then
+        MsgBox "先に SetupAddressDatabaseSystem を実行してください"
+        Exit Sub
+    End If
     Dim target As String
-    target = Trim(out.Cells(2, 1).Value)
+    target = AddrText(out.Cells(2, 1))
     If target = "" Then
         MsgBox "検索シートのA2にグループ名を入れてください"
         Exit Sub
     End If
-    On Error Resume Next
-    Set res = Worksheets("結果")
-    On Error GoTo 0
-    If res Is Nothing Then
-        Set res = Worksheets.Add
-        res.Name = "結果"
-    End If
+    Set res = AddrSheet("結果", True)
     Dim o As Long
     o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
     If o < 3 Then o = 1
     res.Cells(o, 1).Value = "■ " & target & " のアドレスオブジェクト"
     res.Cells(o, 1).Font.Bold = True
     o = o + 1
-    Dim lastR As Long, r As Long, cnt As Long
-    lastR = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
-    For r = 2 To lastR
-        If StrComp(Trim(ws.Cells(r, 1).Value), target, vbTextCompare) = 0 Then
-            res.Cells(o, 1).Value = ws.Cells(r, 2).Value
-            res.Cells(o, 2).Value = ws.Cells(r, 3).Value
-            o = o + 1
-            cnt = cnt + 1
-        End If
-    Next r
+    Dim lastR As Long, r As Long, cnt As Long, curG As String
+    lastR = AddrLastRow(ws)
+    ' 完全一致を優先、無ければ部分一致で拾う
+    Dim pass As Long
+    For pass = 1 To 2
+        curG = ""
+        cnt = 0
+        For r = 2 To lastR
+            If AddrText(ws.Cells(r, 1)) <> "" Then curG = AddrText(ws.Cells(r, 1))
+            Dim matchIt As Boolean
+            If pass = 1 Then
+                matchIt = (StrComp(curG, target, vbTextCompare) = 0)
+            Else
+                matchIt = (InStr(1, curG, target, vbTextCompare) > 0)
+            End If
+            If matchIt And AddrText(ws.Cells(r, 2)) <> "" Then
+                res.Cells(o, 1).Value = curG
+                res.Cells(o, 2).Value = AddrText(ws.Cells(r, 2))
+                res.Cells(o, 3).Value = AddrText(ws.Cells(r, 3))
+                o = o + 1
+                cnt = cnt + 1
+            End If
+        Next r
+        If cnt > 0 Then Exit For
+    Next pass
     If cnt = 0 Then res.Cells(o, 1).Value = "そのグループは未登録です"
-    res.Columns.AutoFit
+    res.Columns("A:C").AutoFit
     res.Activate
+    Exit Sub
+ErrH:
+    MsgBox "エラー " & Err.Number & ": " & Err.Description
 End Sub
