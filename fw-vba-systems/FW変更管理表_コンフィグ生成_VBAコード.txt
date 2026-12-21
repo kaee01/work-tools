@@ -1,4 +1,5 @@
-' FW変更管理表・コンフィグ生成 VBA（修正版 2026-12-21）
+' FW変更管理表・コンフィグ生成 VBA（修正版 2026-12-21・既存シートでSetup再実行時のエラー1004対策済み）
+' ※Setupは再実行OK。既存データ・既存の見出しは上書きしない（空のセルにだけ書く）
 ' 使い方:
 ' 1. ExcelでAlt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
 ' 2. Alt+F8 → SetupSheets を実行（入力シート・出力シートとボタン2つが作られる）
@@ -15,16 +16,59 @@ Function FwText(v As Variant) As String
 End Function
 
 Function FwSheet(nm As String, createIt As Boolean) As Worksheet
-    Dim ws As Worksheet
+    ' 同名シートがあればそれを使う。無ければ作る。
+    ' ブック保護などで作れない場合は Nothing を返す（呼び出し側で案内する）
+    Dim ws As Worksheet, sh As Object
     On Error Resume Next
     Set ws = Worksheets(nm)
     On Error GoTo 0
-    If ws Is Nothing And createIt Then
+    If Not ws Is Nothing Then
+        Set FwSheet = ws
+        Exit Function
+    End If
+    ' グラフシート等、ワークシート以外で同名があると名前変更で1004になる
+    For Each sh In Sheets
+        If StrComp(sh.Name, nm, vbTextCompare) = 0 Then
+            Set FwSheet = Nothing
+            Exit Function
+        End If
+    Next sh
+    If createIt Then
+        On Error Resume Next
         Set ws = Worksheets.Add(After:=Worksheets(Worksheets.Count))
-        ws.Name = nm
+        If Not ws Is Nothing Then ws.Name = nm
+        On Error GoTo 0
+        If Not ws Is Nothing Then
+            If StrComp(ws.Name, nm, vbTextCompare) <> 0 Then Set ws = Nothing
+        End If
     End If
     Set FwSheet = ws
 End Function
+
+Function FwCanWrite(c As Range) As Boolean
+    ' 空で、結合セルの一部でないセルだけ書いてよい
+    ' （結合セルの一部への書き込みはExcelでエラー1004になる）
+    Dim ok As Boolean
+    ok = (FwText(c.Value) = "")
+    If ok Then
+        On Error Resume Next
+        If c.MergeCells Then
+            If c.Address <> c.MergeArea.Cells(1, 1).Address Then ok = False
+        End If
+        On Error GoTo 0
+    End If
+    FwCanWrite = ok
+End Function
+
+Sub FwSetWidths(ws As Worksheet, widths As Variant)
+    ' AutoFitは保護・結合状態で1004になり得るので固定幅を個別に設定（失敗しても続行）
+    Dim i As Long
+    On Error Resume Next
+    For i = 0 To UBound(widths)
+        ws.Columns(i + 1).ColumnWidth = widths(i)
+    Next i
+    On Error GoTo 0
+End Sub
 
 Function FwLastRow(ws As Worksheet) As Long
     Dim m As Long, col As Long, r As Long
@@ -45,42 +89,111 @@ Function FwQuote(s As String) As String
 End Function
 
 Sub SetupSheets()
+    Dim stepName As String
+    On Error GoTo ErrH
+    stepName = "シート確認・作成"
     Dim ws As Worksheet, ws2 As Worksheet
     Set ws = FwSheet("入力", True)
-    Dim heads As Variant, i As Long
+    Set ws2 = FwSheet("出力", True)
+    If ws Is Nothing Or ws2 Is Nothing Then
+        MsgBox "「入力」または「出力」シートを用意できませんでした。" & vbCrLf & _
+               "ブックのシート構成が保護されていないか、同名のグラフシートが無いか確認してください。" & vbCrLf & _
+               "既存データは変更していません。"
+        Exit Sub
+    End If
+    stepName = "シート表示・保護確認"
+    On Error Resume Next
+    If ws.Visible <> xlSheetVisible Then ws.Visible = xlSheetVisible
+    If ws2.Visible <> xlSheetVisible Then ws2.Visible = xlSheetVisible
+    On Error GoTo ErrH
+    If ws.ProtectContents Then
+        MsgBox "「入力」シートが保護されています。" & vbCrLf & _
+               "校閲タブ → シート保護の解除をしてから、もう一度 SetupSheets を実行してください。" & vbCrLf & _
+               "既存データは変更していません。"
+        Exit Sub
+    End If
+    stepName = "見出し行"
+    Dim heads As Variant, i As Long, c As Range
     heads = Array("送信元IP", "送信元オブジェクト", "区分", "宛先IP", "宛先オブジェクト", "区分", _
                   "サービス", "サービスオブジェクト", "区分", "ポリシー名", "送信元ゾーン", "宛先ゾーン")
     For i = 0 To UBound(heads)
-        ws.Cells(1, i + 1).Value = heads(i)
-        ws.Cells(1, i + 1).Font.Bold = True
+        Set c = ws.Cells(1, i + 1)
+        ' 既存の見出し・結合タイトル行は上書きしない。空のセルにだけ書く
+        If FwCanWrite(c) Then
+            c.Value = heads(i)
+            On Error Resume Next
+            c.Font.Bold = True
+            On Error GoTo ErrH
+        End If
     Next i
-    ws.Columns("A:L").AutoFit
-    Set ws2 = FwSheet("出力", True)
+    stepName = "列幅"
+    Call FwSetWidths(ws, Array(16, 22, 10, 16, 22, 10, 14, 22, 10, 20, 14, 14))
+    stepName = "ボタン作成"
     ' ボタンはシートが既にあっても必ず付け直す（重複は消す）
-    Dim j As Long
+    Dim btnOk As Boolean, j As Long, actName As String
+    On Error Resume Next
     For j = ws.Buttons.Count To 1 Step -1
-        If ws.Buttons(j).OnAction = "MakeChangeTable" Or ws.Buttons(j).OnAction = "MakeConfig" Then ws.Buttons(j).Delete
+        actName = ""
+        actName = ws.Buttons(j).OnAction
+        If actName = "MakeChangeTable" Or actName = "MakeConfig" Then ws.Buttons(j).Delete
     Next j
+    Err.Clear
     Dim btn As Button
     Set btn = ws.Buttons.Add(20, 120, 180, 36)
-    btn.Caption = "変更管理表作成"
-    btn.OnAction = "MakeChangeTable"
+    If Not btn Is Nothing Then
+        btn.Caption = "変更管理表作成"
+        btn.OnAction = "MakeChangeTable"
+        btnOk = (Err.Number = 0)
+    End If
+    Err.Clear
+    Set btn = Nothing
     Set btn = ws.Buttons.Add(210, 120, 180, 36)
-    btn.Caption = "コンフィグ生成"
-    btn.OnAction = "MakeConfig"
+    If Not btn Is Nothing Then
+        btn.Caption = "コンフィグ生成"
+        btn.OnAction = "MakeConfig"
+        btnOk = btnOk And (Err.Number = 0)
+    Else
+        btnOk = False
+    End If
+    On Error GoTo ErrH
+    stepName = "シート表示切替"
+    On Error Resume Next
     ws.Activate
-    MsgBox "入力シート・出力シートとボタン2つを用意しました"
+    On Error GoTo ErrH
+    If btnOk Then
+        MsgBox "入力シート・出力シートとボタン2つを用意しました（既存データはそのままです）"
+    Else
+        MsgBox "シートを用意しましたが、ボタンを作れませんでした。" & vbCrLf & _
+               "Alt+F8 → MakeChangeTable（変更管理表作成）／ MakeConfig（コンフィグ生成）で実行してください。"
+    End If
+    Exit Sub
+ErrH:
+    MsgBox "SetupSheets エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。既存データは上書きしていません。"
 End Sub
 
 Sub MakeChangeTable()
+    Dim stepName As String
     On Error GoTo ErrH
+    stepName = "シート確認"
     Dim ws As Worksheet, out As Worksheet
     Set ws = FwSheet("入力", False)
-    Set out = FwSheet("出力", True)
     If ws Is Nothing Then
         MsgBox "先に SetupSheets を実行してください"
         Exit Sub
     End If
+    stepName = "出力シート確認・作成"
+    Set out = FwSheet("出力", True)
+    If out Is Nothing Then
+        MsgBox "「出力」シートを用意できませんでした。ブックのシート構成が保護されていないか確認してください。"
+        Exit Sub
+    End If
+    If out.ProtectContents Then
+        MsgBox "「出力」シートが保護されています。校閲タブ → シート保護の解除をしてから実行してください。"
+        Exit Sub
+    End If
+    stepName = "出力書き出し"
     out.Cells.Clear
     Dim r As Long, o As Long, lastR As Long
     lastR = FwLastRow(ws)
@@ -122,12 +235,18 @@ Sub MakeChangeTable()
         Call AddDel(out, o, ws.Cells(r, 5).Value, ws.Cells(r, 6).Value)
         Call AddDel(out, o, ws.Cells(r, 8).Value, ws.Cells(r, 9).Value)
     Next r
-    out.Columns("A:J").AutoFit
+    stepName = "結果表示"
+    Call FwSetWidths(out, Array(16, 22, 10, 16, 22, 10, 14, 22, 10, 20))
+    On Error Resume Next
+    If out.Visible <> xlSheetVisible Then out.Visible = xlSheetVisible
     out.Activate
+    On Error GoTo ErrH
     MsgBox "変更管理表を出力しました"
     Exit Sub
 ErrH:
-    MsgBox "エラー " & Err.Number & ": " & Err.Description
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub
 
 Sub AddObj(out As Worksheet, ByRef o As Long, ByRef seen As String, ip As Variant, obj As Variant, kbn As Variant)
@@ -150,14 +269,26 @@ Sub AddDel(out As Worksheet, ByRef o As Long, obj As Variant, kbn As Variant)
 End Sub
 
 Sub MakeConfig()
+    Dim stepName As String
     On Error GoTo ErrH
+    stepName = "シート確認"
     Dim ws As Worksheet, out As Worksheet
     Set ws = FwSheet("入力", False)
-    Set out = FwSheet("出力", True)
     If ws Is Nothing Then
         MsgBox "先に SetupSheets を実行してください"
         Exit Sub
     End If
+    stepName = "出力シート確認・作成"
+    Set out = FwSheet("出力", True)
+    If out Is Nothing Then
+        MsgBox "「出力」シートを用意できませんでした。ブックのシート構成が保護されていないか確認してください。"
+        Exit Sub
+    End If
+    If out.ProtectContents Then
+        MsgBox "「出力」シートが保護されています。校閲タブ → シート保護の解除をしてから実行してください。"
+        Exit Sub
+    End If
+    stepName = "出力書き出し"
     out.Cells.Clear
     Dim r As Long, o As Long, lastR As Long
     lastR = FwLastRow(ws)
@@ -197,12 +328,18 @@ Sub MakeConfig()
         Call CfgDel(out, o, "address", ws.Cells(r, 5).Value, ws.Cells(r, 6).Value)
         Call CfgDel(out, o, "service", ws.Cells(r, 8).Value, ws.Cells(r, 9).Value)
     Next r
-    out.Columns("A").ColumnWidth = 120
+    stepName = "結果表示"
+    Call FwSetWidths(out, Array(120))
+    On Error Resume Next
+    If out.Visible <> xlSheetVisible Then out.Visible = xlSheetVisible
     out.Activate
+    On Error GoTo ErrH
     MsgBox "コンフィグを出力しました"
     Exit Sub
 ErrH:
-    MsgBox "エラー " & Err.Number & ": " & Err.Description
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub
 
 Sub CfgAddr(out As Worksheet, ByRef o As Long, ByRef seen As String, ip As Variant, obj As Variant, kbn As Variant)

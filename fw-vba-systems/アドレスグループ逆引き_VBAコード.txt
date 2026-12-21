@@ -1,4 +1,5 @@
-' アドレスグループ逆引きシステム VBA（修正版 2026-12-21）
+' アドレスグループ逆引きシステム VBA（修正版 2026-12-21・既存シートでSetup再実行時のエラー1004対策済み）
+' ※Setupは再実行OK。既存データ・既存の見出しは上書きしない（空のセルにだけ書く）
 ' 使い方:
 ' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
 ' 2. Alt+F8 → SetupAddressDatabaseSystem を実行（DB叩き台と検索ボタンができる）
@@ -18,15 +19,70 @@ Function AddrText(c As Range) As String
 End Function
 
 Function AddrSheet(nm As String, createIt As Boolean) As Worksheet
-    Dim ws As Worksheet
+    ' 同名シートがあればそれを使う。無ければ作る。
+    ' ブック保護などで作れない場合は Nothing を返す（呼び出し側で案内する）
+    Dim ws As Worksheet, sh As Object
     On Error Resume Next
     Set ws = Worksheets(nm)
     On Error GoTo 0
-    If ws Is Nothing And createIt Then
+    If Not ws Is Nothing Then
+        Set AddrSheet = ws
+        Exit Function
+    End If
+    ' グラフシート等、ワークシート以外で同名があると名前変更で1004になる
+    For Each sh In Sheets
+        If StrComp(sh.Name, nm, vbTextCompare) = 0 Then
+            Set AddrSheet = Nothing
+            Exit Function
+        End If
+    Next sh
+    If createIt Then
+        On Error Resume Next
         Set ws = Worksheets.Add(After:=Worksheets(Worksheets.Count))
-        ws.Name = nm
+        If Not ws Is Nothing Then ws.Name = nm
+        On Error GoTo 0
+        If Not ws Is Nothing Then
+            If StrComp(ws.Name, nm, vbTextCompare) <> 0 Then Set ws = Nothing
+        End If
     End If
     Set AddrSheet = ws
+End Function
+
+Function AddrCanWrite(c As Range) As Boolean
+    ' 空で、結合セルの一部でないセルだけ書いてよい
+    ' （結合セルの一部への書き込みはExcelでエラー1004になる）
+    Dim ok As Boolean
+    ok = (AddrText(c) = "")
+    If ok Then
+        On Error Resume Next
+        If c.MergeCells Then
+            If c.Address <> c.MergeArea.Cells(1, 1).Address Then ok = False
+        End If
+        On Error GoTo 0
+    End If
+    AddrCanWrite = ok
+End Function
+
+Sub AddrSetWidths(ws As Worksheet, widths As Variant)
+    ' AutoFitは保護・結合状態で1004になり得るので固定幅を個別に設定（失敗しても続行）
+    Dim i As Long
+    On Error Resume Next
+    For i = 0 To UBound(widths)
+        ws.Columns(i + 1).ColumnWidth = widths(i)
+    Next i
+    On Error GoTo 0
+End Sub
+
+Function AddrResultStart(res As Worksheet) As Long
+    ' 結果シートの追記開始行。結合セルの途中行には書けないので書ける行まで下げる
+    Dim o As Long, guard As Long
+    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
+    If o < 3 Then o = 1
+    Do While Not AddrCanWrite(res.Cells(o, 1)) And AddrText(res.Cells(o, 1)) = "" And guard < 100
+        o = o + 1
+        guard = guard + 1
+    Loop
+    AddrResultStart = o
 End Function
 
 Function AddrLastRow(ws As Worksheet) As Long
@@ -48,50 +104,119 @@ Function AddrNormIP(s As String) As String
 End Function
 
 Sub SetupAddressDatabaseSystem()
+    Dim stepName As String
+    On Error GoTo ErrH
+    stepName = "シート確認・作成"
     Dim ws As Worksheet, ws2 As Worksheet
     Set ws = AddrSheet("アドレスグループ一覧", True)
-    ws.Cells(1, 1).Value = "グループ名"
-    ws.Cells(1, 2).Value = "メンバー（アドレスオブジェクト）"
-    ws.Cells(1, 3).Value = "IPアドレス"
-    ws.Rows(1).Font.Bold = True
-    ws.Rows(1).Interior.Color = RGB(31, 58, 95)
-    ws.Rows(1).Font.Color = RGB(255, 255, 255)
+    Set ws2 = AddrSheet("検索", True)
+    If ws Is Nothing Or ws2 Is Nothing Then
+        MsgBox "「アドレスグループ一覧」または「検索」シートを用意できませんでした。" & vbCrLf & _
+               "ブックのシート構成が保護されていないか、同名のグラフシートが無いか確認してください。" & vbCrLf & _
+               "既存データは変更していません。"
+        Exit Sub
+    End If
+    stepName = "シート表示・保護確認"
+    On Error Resume Next
+    If ws.Visible <> xlSheetVisible Then ws.Visible = xlSheetVisible
+    If ws2.Visible <> xlSheetVisible Then ws2.Visible = xlSheetVisible
+    On Error GoTo ErrH
+    If ws.ProtectContents Or ws2.ProtectContents Then
+        MsgBox "「アドレスグループ一覧」または「検索」シートが保護されています。" & vbCrLf & _
+               "校閲タブ → シート保護の解除をしてから、もう一度 SetupAddressDatabaseSystem を実行してください。" & vbCrLf & _
+               "既存データは変更していません。"
+        Exit Sub
+    End If
+    stepName = "見出し行"
+    Dim heads As Variant, i As Long, c As Range
+    heads = Array("グループ名", "メンバー（アドレスオブジェクト）", "IPアドレス")
+    For i = 0 To UBound(heads)
+        Set c = ws.Cells(1, i + 1)
+        ' 既存の見出し・結合タイトル行は上書きしない。空のセルにだけ書く
+        If AddrCanWrite(c) Then
+            c.Value = heads(i)
+            On Error Resume Next
+            c.Font.Bold = True
+            c.Interior.Color = RGB(31, 58, 95)
+            c.Font.Color = RGB(255, 255, 255)
+            On Error GoTo ErrH
+        End If
+    Next i
+    stepName = "サンプル行"
     ' サンプルは表が空の時だけ（実データを上書きしない）
     If AddrLastRow(ws) < 2 Then
-        Dim sample As Variant, i As Long
+        Dim sample As Variant, j As Long
         sample = Array( _
             Array("GRP_SERVERS", "SRV_WEB01", "10.0.0.11/32"), _
             Array("GRP_SERVERS", "SRV_DB01", "10.0.0.21/32"), _
             Array("GRP_WEB", "SRV_WEB01", "10.0.0.11/32"), _
             Array("GRP_WEB", "SRV_WEB02", "10.0.0.12/32"))
         For i = 0 To UBound(sample)
-            ws.Cells(i + 2, 1).Value = sample(i)(0)
-            ws.Cells(i + 2, 2).Value = sample(i)(1)
-            ws.Cells(i + 2, 3).Value = sample(i)(2)
+            For j = 0 To 2
+                Set c = ws.Cells(i + 2, j + 1)
+                If AddrCanWrite(c) Then c.Value = sample(i)(j)
+            Next j
         Next i
     End If
-    ws.Columns("A:C").AutoFit
-    Set ws2 = AddrSheet("検索", True)
-    ws2.Cells(1, 1).Value = "グループ名 or アドレス（複数はカンマ区切り 例 10.0.0.11,10.0.0.21）"
-    ws2.Cells(1, 1).Font.Bold = True
+    stepName = "列幅・検索シート見出し"
+    Call AddrSetWidths(ws, Array(24, 38, 18))
+    Set c = ws2.Cells(1, 1)
+    If AddrCanWrite(c) Then
+        c.Value = "グループ名 or アドレス（複数はカンマ区切り 例 10.0.0.11,10.0.0.21）"
+        On Error Resume Next
+        c.Font.Bold = True
+        On Error GoTo ErrH
+    End If
+    Call AddrSetWidths(ws2, Array(60))
+    stepName = "ボタン作成"
     ' ボタンはシートが既にあっても必ず付け直す（重複は消す）
-    Dim j As Long
+    Dim btnOk As Boolean, actName As String
+    On Error Resume Next
     For j = ws2.Buttons.Count To 1 Step -1
-        If ws2.Buttons(j).OnAction = "SearchAddressGroupSystem" Or ws2.Buttons(j).OnAction = "SearchAddressSystem" Then ws2.Buttons(j).Delete
+        actName = ""
+        actName = ws2.Buttons(j).OnAction
+        If actName = "SearchAddressGroupSystem" Or actName = "SearchAddressSystem" Then ws2.Buttons(j).Delete
     Next j
+    Err.Clear
     Dim btn As Button
     Set btn = ws2.Buttons.Add(20, 60, 160, 32)
-    btn.Caption = "グループ名で検索"
-    btn.OnAction = "SearchAddressGroupSystem"
+    If Not btn Is Nothing Then
+        btn.Caption = "グループ名で検索"
+        btn.OnAction = "SearchAddressGroupSystem"
+        btnOk = (Err.Number = 0)
+    End If
+    Err.Clear
+    Set btn = Nothing
     Set btn = ws2.Buttons.Add(190, 60, 160, 32)
-    btn.Caption = "アドレスから検索"
-    btn.OnAction = "SearchAddressSystem"
+    If Not btn Is Nothing Then
+        btn.Caption = "アドレスから検索"
+        btn.OnAction = "SearchAddressSystem"
+        btnOk = btnOk And (Err.Number = 0)
+    Else
+        btnOk = False
+    End If
+    On Error GoTo ErrH
+    stepName = "シート表示切替"
+    On Error Resume Next
     ws2.Activate
-    MsgBox "アドレスグループ一覧と検索シートを用意しました"
+    On Error GoTo ErrH
+    If btnOk Then
+        MsgBox "アドレスグループ一覧と検索シートを用意しました（既存データはそのままです）"
+    Else
+        MsgBox "シートを用意しましたが、ボタンを作れませんでした。" & vbCrLf & _
+               "Alt+F8 → SearchAddressGroupSystem（グループ名で検索）／ SearchAddressSystem（アドレスから検索）で実行してください。"
+    End If
+    Exit Sub
+ErrH:
+    MsgBox "SetupAddressDatabaseSystem エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。既存データは上書きしていません。"
 End Sub
 
 Sub SearchAddressSystem()
+    Dim stepName As String
     On Error GoTo ErrH
+    stepName = "シート確認"
     Dim ws As Worksheet, out As Worksheet, res As Worksheet
     Set ws = AddrSheet("アドレスグループ一覧", False)
     Set out = AddrSheet("検索", False)
@@ -186,12 +311,23 @@ Sub SearchAddressSystem()
         Next gi
         If Not foundAny Then unknown = unknown & want(wi) & " "
     Next wi
+    stepName = "結果シート確認・作成"
     Set res = AddrSheet("結果", True)
+    If res Is Nothing Then
+        MsgBox "「結果」シートを用意できませんでした。ブックのシート構成が保護されていないか確認してください。"
+        Exit Sub
+    End If
+    If res.ProtectContents Then
+        MsgBox "「結果」シートが保護されています。校閲タブ → シート保護の解除をしてから実行してください。"
+        Exit Sub
+    End If
+    stepName = "結果書き出し"
     Dim o As Long
-    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
-    If o < 3 Then o = 1
+    o = AddrResultStart(res)
     res.Cells(o, 1).Value = target & " を全部含むアドレスグループ"
+    On Error Resume Next
     res.Cells(o, 1).Font.Bold = True
+    On Error GoTo ErrH
     o = o + 1
     If unknown <> "" Then
         res.Cells(o, 1).Value = "※一覧に無い入力: " & unknown
@@ -221,18 +357,24 @@ Sub SearchAddressSystem()
         Next gi
     Next pass
     If hit = 0 Then res.Cells(o, 1).Value = "該当グループなし（新規作成が必要かも）"
-    res.Columns("A").AutoFit
-    If res.Columns("A").ColumnWidth > 60 Then res.Columns("A").ColumnWidth = 60
-    res.Columns("B").ColumnWidth = 80
+    stepName = "結果表示"
+    Call AddrSetWidths(res, Array(60, 80))
+    On Error Resume Next
+    If res.Visible <> xlSheetVisible Then res.Visible = xlSheetVisible
     res.Activate
+    On Error GoTo ErrH
     Exit Sub
 ErrH:
-    MsgBox "エラー " & Err.Number & ": " & Err.Description
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub
 
 ' --- グループ名からアドレスオブジェクトを出す（ボタン接続先） ---
 Sub SearchAddressGroupSystem()
+    Dim stepName As String
     On Error GoTo ErrH
+    stepName = "シート確認"
     Dim ws As Worksheet, out As Worksheet, res As Worksheet
     Set ws = AddrSheet("アドレスグループ一覧", False)
     Set out = AddrSheet("検索", False)
@@ -246,12 +388,23 @@ Sub SearchAddressGroupSystem()
         MsgBox "検索シートのA2にグループ名を入れてください"
         Exit Sub
     End If
+    stepName = "結果シート確認・作成"
     Set res = AddrSheet("結果", True)
+    If res Is Nothing Then
+        MsgBox "「結果」シートを用意できませんでした。ブックのシート構成が保護されていないか確認してください。"
+        Exit Sub
+    End If
+    If res.ProtectContents Then
+        MsgBox "「結果」シートが保護されています。校閲タブ → シート保護の解除をしてから実行してください。"
+        Exit Sub
+    End If
+    stepName = "結果書き出し"
     Dim o As Long
-    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
-    If o < 3 Then o = 1
+    o = AddrResultStart(res)
     res.Cells(o, 1).Value = "■ " & target & " のアドレスオブジェクト"
+    On Error Resume Next
     res.Cells(o, 1).Font.Bold = True
+    On Error GoTo ErrH
     o = o + 1
     Dim lastR As Long, r As Long, cnt As Long, curG As String
     lastR = AddrLastRow(ws)
@@ -279,9 +432,15 @@ Sub SearchAddressGroupSystem()
         If cnt > 0 Then Exit For
     Next pass
     If cnt = 0 Then res.Cells(o, 1).Value = "そのグループは未登録です"
-    res.Columns("A:C").AutoFit
+    stepName = "結果表示"
+    Call AddrSetWidths(res, Array(24, 38, 18))
+    On Error Resume Next
+    If res.Visible <> xlSheetVisible Then res.Visible = xlSheetVisible
     res.Activate
+    On Error GoTo ErrH
     Exit Sub
 ErrH:
-    MsgBox "エラー " & Err.Number & ": " & Err.Description
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub

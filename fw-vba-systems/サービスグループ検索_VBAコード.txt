@@ -1,12 +1,15 @@
-' サービスオブジェクトグループ検索 VBA（修正版 2026-12-21）
+' サービスオブジェクトグループ検索 VBA（修正版 2026-12-21・既存シートでSetup再実行時のエラー1004対策済み）
+' ※Setupは再実行OK。既存データ・既存の見出しは上書きしない（空のセルにだけ書く）
 ' 使い方:
 ' 1. ExcelでAlt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
-' 2. Alt+F8 → SetupDatabaseSystem を実行（表と検索ボタンができる）
+' 2. Alt+F8 → SetupDatabaseSystem を実行（表と検索ボタン3つができる）
 ' 3. 「グループ一覧」に1行1メンバーで入力: A列=グループ名 B列=メンバー C列=ポート(tcp/22形式でも22だけでも可)
 '    グループ名は最初の行だけ書いて下を空欄にしてもOK（自動で引き継ぐ）
-' 4. 「検索」シートA2にポート（例 22,80）かサービス名（例 SSH,HTTP）を入れて「検索」ボタン
-'    →「結果」シートに、全部含むグループが完全一致を先に出る
-' 5. サービス名→所属グループは SearchService、グループ名→中身は SearchGroup（Alt+F8）
+' 4. 「検索」シートA2に入力して、目的のボタンを押す（A2は3ボタン共通）
+'    ・「ポートから検索」: A2にポート（例 22,80）かサービス名（例 SSH,HTTP）
+'      →「結果」シートに、全部含むグループが完全一致を先に出る
+'    ・「サービスから検索」: A2にサービス名（例 SSH）→ 所属グループとその中身が出る
+'    ・「グループ名で検索」: A2にグループ名（例 SSH_HTTP）→ そのグループの中身が出る
 
 Function SvcText(c As Range) As String
     If IsError(c.Value) Then
@@ -19,15 +22,70 @@ Function SvcText(c As Range) As String
 End Function
 
 Function SvcSheet(nm As String, createIt As Boolean) As Worksheet
-    Dim ws As Worksheet
+    ' 同名シートがあればそれを使う。無ければ作る。
+    ' ブック保護などで作れない場合は Nothing を返す（呼び出し側で案内する）
+    Dim ws As Worksheet, sh As Object
     On Error Resume Next
     Set ws = Worksheets(nm)
     On Error GoTo 0
-    If ws Is Nothing And createIt Then
+    If Not ws Is Nothing Then
+        Set SvcSheet = ws
+        Exit Function
+    End If
+    ' グラフシート等、ワークシート以外で同名があると名前変更で1004になる
+    For Each sh In Sheets
+        If StrComp(sh.Name, nm, vbTextCompare) = 0 Then
+            Set SvcSheet = Nothing
+            Exit Function
+        End If
+    Next sh
+    If createIt Then
+        On Error Resume Next
         Set ws = Worksheets.Add(After:=Worksheets(Worksheets.Count))
-        ws.Name = nm
+        If Not ws Is Nothing Then ws.Name = nm
+        On Error GoTo 0
+        If Not ws Is Nothing Then
+            If StrComp(ws.Name, nm, vbTextCompare) <> 0 Then Set ws = Nothing
+        End If
     End If
     Set SvcSheet = ws
+End Function
+
+Function SvcCanWrite(c As Range) As Boolean
+    ' 空で、結合セルの一部でないセルだけ書いてよい
+    ' （結合セルの一部への書き込みはExcelでエラー1004になる）
+    Dim ok As Boolean
+    ok = (SvcText(c) = "")
+    If ok Then
+        On Error Resume Next
+        If c.MergeCells Then
+            If c.Address <> c.MergeArea.Cells(1, 1).Address Then ok = False
+        End If
+        On Error GoTo 0
+    End If
+    SvcCanWrite = ok
+End Function
+
+Sub SvcSetWidths(ws As Worksheet, widths As Variant)
+    ' AutoFitは保護・結合状態で1004になり得るので固定幅を個別に設定（失敗しても続行）
+    Dim i As Long
+    On Error Resume Next
+    For i = 0 To UBound(widths)
+        ws.Columns(i + 1).ColumnWidth = widths(i)
+    Next i
+    On Error GoTo 0
+End Sub
+
+Function SvcResultStart(res As Worksheet) As Long
+    ' 結果シートの追記開始行。結合セルの途中行には書けないので書ける行まで下げる
+    Dim o As Long, guard As Long
+    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
+    If o < 3 Then o = 1
+    Do While Not SvcCanWrite(res.Cells(o, 1)) And SvcText(res.Cells(o, 1)) = "" And guard < 100
+        o = o + 1
+        guard = guard + 1
+    Loop
+    SvcResultStart = o
 End Function
 
 Function SvcLastRow(ws As Worksheet) As Long
@@ -61,53 +119,131 @@ Function SvcPortOf(s As String) As String
     SvcPortOf = t
 End Function
 
-Sub SetupSvcSheets()
+Function SetupSvcSheets() As Boolean
+    ' グループ一覧・検索シートを用意し、見出しは空のセルにだけ書く。
+    ' 用意できない／保護されている場合は案内して False を返す（既存データは変更しない）
+    Dim stepName As String
+    On Error GoTo ErrH
+    stepName = "シート確認・作成"
     Dim ws As Worksheet, ws2 As Worksheet
     Set ws = SvcSheet("グループ一覧", True)
-    If SvcText(ws.Cells(1, 1)) = "" Then
-        ws.Cells(1, 1).Value = "グループ名"
-        ws.Cells(1, 2).Value = "メンバー（サービスオブジェクト）"
-        ws.Cells(1, 3).Value = "ポート（任意）"
-        ws.Rows(1).Font.Bold = True
-    End If
     Set ws2 = SvcSheet("検索", True)
-    If SvcText(ws2.Cells(1, 1)) = "" Then
-        ws2.Cells(1, 1).Value = "調べたいポート or サービス名（例 22,80 / SSH,HTTP）"
-        ws2.Cells(1, 1).Font.Bold = True
+    If ws Is Nothing Or ws2 Is Nothing Then
+        MsgBox "「グループ一覧」または「検索」シートを用意できませんでした。" & vbCrLf & _
+               "ブックのシート構成が保護されていないか、同名のグラフシートが無いか確認してください。" & vbCrLf & _
+               "既存データは変更していません。"
+        SetupSvcSheets = False
+        Exit Function
     End If
-End Sub
-
-Sub SvcEnsureButton()
-    Dim ws As Worksheet, i As Long
-    Set ws = SvcSheet("検索", True)
-    For i = ws.Buttons.Count To 1 Step -1
-        If ws.Buttons(i).OnAction = "SearchByPortsSystem" Then ws.Buttons(i).Delete
+    stepName = "シート表示・保護確認"
+    On Error Resume Next
+    If ws.Visible <> xlSheetVisible Then ws.Visible = xlSheetVisible
+    If ws2.Visible <> xlSheetVisible Then ws2.Visible = xlSheetVisible
+    On Error GoTo ErrH
+    If ws.ProtectContents Or ws2.ProtectContents Then
+        MsgBox "「グループ一覧」または「検索」シートが保護されています。" & vbCrLf & _
+               "校閲タブ → シート保護の解除をしてから、もう一度実行してください。" & vbCrLf & _
+               "既存データは変更していません。"
+        SetupSvcSheets = False
+        Exit Function
+    End If
+    stepName = "見出し行"
+    Dim heads As Variant, i As Long, c As Range
+    heads = Array("グループ名", "メンバー（サービスオブジェクト）", "ポート")
+    For i = 0 To UBound(heads)
+        Set c = ws.Cells(1, i + 1)
+        ' 既存の見出し・結合タイトル行は上書きしない。空のセルにだけ書く
+        If SvcCanWrite(c) Then
+            c.Value = heads(i)
+            On Error Resume Next
+            c.Font.Bold = True
+            c.Interior.Color = RGB(31, 58, 95)
+            c.Font.Color = RGB(255, 255, 255)
+            On Error GoTo ErrH
+        End If
     Next i
-    Dim btn As Button
-    Set btn = ws.Buttons.Add(220, 20, 120, 32)
-    btn.Caption = "検索"
-    btn.OnAction = "SearchByPortsSystem"
-End Sub
+    Set c = ws2.Cells(1, 1)
+    If SvcCanWrite(c) Then
+        c.Value = "A2に入力 → ボタン選択（ポート 22,80 / サービス SSH / グループ SSH_HTTP）"
+        On Error Resume Next
+        c.Font.Bold = True
+        On Error GoTo ErrH
+    End If
+    SetupSvcSheets = True
+    Exit Function
+ErrH:
+    MsgBox "SetupSvcSheets エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。既存データは上書きしていません。"
+    SetupSvcSheets = False
+End Function
+
+Function SvcEnsureButton() As Boolean
+    ' 検索ボタン3つを付け直す。作れない場合は False（呼び出し側でAlt+F8を案内する）
+    ' 既存の同マクロ接続ボタンは先に消すので、Setup再実行しても重複しない
+    Dim ws As Worksheet, i As Long, actName As String
+    Set ws = SvcSheet("検索", True)
+    If ws Is Nothing Then
+        SvcEnsureButton = False
+        Exit Function
+    End If
+    On Error Resume Next
+    For i = ws.Buttons.Count To 1 Step -1
+        actName = ""
+        actName = ws.Buttons(i).OnAction
+        If actName = "SearchByPortsSystem" Or actName = "SearchService" Or actName = "SearchGroup" Then
+            ws.Buttons(i).Delete
+        End If
+    Next i
+    Err.Clear
+    Dim captions As Variant, actions As Variant, btn As Button, made As Long
+    captions = Array("ポートから検索", "サービスから検索", "グループ名で検索")
+    actions = Array("SearchByPortsSystem", "SearchService", "SearchGroup")
+    For i = 0 To 2
+        Set btn = Nothing
+        Set btn = ws.Buttons.Add(20 + i * 170, 60, 160, 32)
+        If Not btn Is Nothing Then
+            btn.Caption = captions(i)
+            btn.OnAction = actions(i)
+            If Err.Number = 0 Then made = made + 1
+            Err.Clear
+        End If
+    Next i
+    SvcEnsureButton = (made = 3)
+    On Error GoTo 0
+End Function
 
 Sub AddSearchButton()
-    Call SetupSvcSheets
-    Call SvcEnsureButton
-    MsgBox "検索ボタンを付けました"
+    Dim stepName As String
+    On Error GoTo ErrH
+    stepName = "シート確認・作成"
+    If Not SetupSvcSheets() Then Exit Sub
+    stepName = "ボタン作成"
+    If SvcEnsureButton() Then
+        MsgBox "検索ボタン3つを付けました（ポートから検索／サービスから検索／グループ名で検索）"
+    Else
+        MsgBox "ボタンを作れませんでした。" & vbCrLf & _
+               "Alt+F8 → SearchByPortsSystem（ポート）／SearchService（サービス）／SearchGroup（グループ名）で実行してください。"
+    End If
+    Exit Sub
+ErrH:
+    MsgBox "AddSearchButton エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。既存データは上書きしていません。"
 End Sub
 
 Sub SetupDatabaseSystem()
-    Call SetupSvcSheets
-    Dim ws As Worksheet
-    Set ws = Worksheets("グループ一覧")
-    ws.Cells(1, 1).Value = "グループ名"
-    ws.Cells(1, 2).Value = "メンバー（サービスオブジェクト）"
-    ws.Cells(1, 3).Value = "ポート"
-    ws.Rows(1).Font.Bold = True
-    ws.Rows(1).Interior.Color = RGB(31, 58, 95)
-    ws.Rows(1).Font.Color = RGB(255, 255, 255)
+    Dim stepName As String
+    On Error GoTo ErrH
+    stepName = "シート確認・作成"
+    If Not SetupSvcSheets() Then Exit Sub
+    Dim ws As Worksheet, ws2 As Worksheet
+    Set ws = SvcSheet("グループ一覧", False)
+    Set ws2 = SvcSheet("検索", False)
+    stepName = "サンプル行"
     ' サンプルは表が空の時だけ入れる（実データを上書きしない）
     If SvcLastRow(ws) < 2 Then
-        Dim sample As Variant, i As Long
+        Dim sample As Variant, i As Long, j As Long, c As Range
         sample = Array( _
             Array("SSH_HTTP", "SSH", "tcp/22"), _
             Array("SSH_HTTP", "HTTP", "tcp/80"), _
@@ -116,19 +252,39 @@ Sub SetupDatabaseSystem()
             Array("WEB", "HTTP", "tcp/80"), _
             Array("WEB", "HTTPS", "tcp/443"))
         For i = 0 To UBound(sample)
-            ws.Cells(i + 2, 1).Value = sample(i)(0)
-            ws.Cells(i + 2, 2).Value = sample(i)(1)
-            ws.Cells(i + 2, 3).Value = sample(i)(2)
+            For j = 0 To 2
+                Set c = ws.Cells(i + 2, j + 1)
+                If SvcCanWrite(c) Then c.Value = sample(i)(j)
+            Next j
         Next i
     End If
-    ws.Columns("A:C").AutoFit
-    Call SvcEnsureButton
-    Worksheets("検索").Activate
-    MsgBox "用意できました。グループ一覧に実データを入れて、検索シートA2にポートを入れて検索ボタンを押してください"
+    stepName = "列幅"
+    Call SvcSetWidths(ws, Array(24, 36, 16))
+    Call SvcSetWidths(ws2, Array(50, 36, 16))
+    stepName = "ボタン作成"
+    Dim btnOk As Boolean
+    btnOk = SvcEnsureButton()
+    stepName = "シート表示切替"
+    On Error Resume Next
+    ws2.Activate
+    On Error GoTo ErrH
+    If btnOk Then
+        MsgBox "用意できました。グループ一覧に実データを入れて、検索シートA2に入力し、目的のボタン（ポートから検索／サービスから検索／グループ名で検索）を押してください（既存データはそのままです）"
+    Else
+        MsgBox "シートを用意しましたが、ボタンを作れませんでした。" & vbCrLf & _
+               "Alt+F8 → SearchByPortsSystem（ポート）／SearchService（サービス）／SearchGroup（グループ名）で実行してください。"
+    End If
+    Exit Sub
+ErrH:
+    MsgBox "SetupDatabaseSystem エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。既存データは上書きしていません。"
 End Sub
 
 Sub SearchService()
+    Dim stepName As String
     On Error GoTo ErrH
+    stepName = "シート確認"
     Dim ws As Worksheet, out As Worksheet
     Set ws = SvcSheet("グループ一覧", False)
     Set out = SvcSheet("検索", False)
@@ -142,6 +298,11 @@ Sub SearchService()
         MsgBox "検索シートのA2にサービス名を入れてください"
         Exit Sub
     End If
+    If out.ProtectContents Then
+        MsgBox "「検索」シートが保護されています。校閲タブ → シート保護の解除をしてから実行してください。"
+        Exit Sub
+    End If
+    stepName = "検索結果書き出し"
     out.Range("A4:C10000").Clear
     Dim gnames() As String, gcnt As Long
     ReDim gnames(1 To 1000)
@@ -164,7 +325,7 @@ Sub SearchService()
         End If
     Next r
     Dim o As Long
-    o = 4
+    o = 6  ' ボタン3つの下から表示
     If gcnt = 0 Then
         out.Cells(o, 1).Value = target & " が入っているグループはありません（未登録かも）"
         Exit Sub
@@ -187,14 +348,18 @@ Sub SearchService()
         Next r
         o = o + 1
     Next i
-    out.Columns("A:C").AutoFit
+    Call SvcSetWidths(out, Array(40, 36, 16))
     Exit Sub
 ErrH:
-    MsgBox "エラー " & Err.Number & ": " & Err.Description
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub
 
 Sub SearchGroup()
+    Dim stepName As String
     On Error GoTo ErrH
+    stepName = "シート確認"
     Dim ws As Worksheet, out As Worksheet
     Set ws = SvcSheet("グループ一覧", False)
     Set out = SvcSheet("検索", False)
@@ -208,9 +373,14 @@ Sub SearchGroup()
         MsgBox "検索シートのA2にグループ名を入れてください"
         Exit Sub
     End If
+    If out.ProtectContents Then
+        MsgBox "「検索」シートが保護されています。校閲タブ → シート保護の解除をしてから実行してください。"
+        Exit Sub
+    End If
+    stepName = "検索結果書き出し"
     out.Range("A4:C10000").Clear
     Dim o As Long, r As Long, cnt As Long, curG As String
-    o = 4
+    o = 6  ' ボタン3つの下から表示
     out.Cells(o, 1).Value = "■ " & target & " の中身"
     out.Cells(o, 1).Font.Bold = True
     o = o + 1
@@ -225,15 +395,19 @@ Sub SearchGroup()
         End If
     Next r
     If cnt = 0 Then out.Cells(o, 1).Value = "そのグループは未登録です"
-    out.Columns("A:C").AutoFit
+    Call SvcSetWidths(out, Array(40, 36, 16))
     Exit Sub
 ErrH:
-    MsgBox "エラー " & Err.Number & ": " & Err.Description
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub
 
 ' --- 逆引き: ポート／サービス名からグループ名を探す ---
 Sub SearchByPortsSystem()
+    Dim stepName As String
     On Error GoTo ErrH
+    stepName = "シート確認"
     Dim ws As Worksheet, out As Worksheet, res As Worksheet
     Set ws = SvcSheet("グループ一覧", False)
     Set out = SvcSheet("検索", False)
@@ -336,12 +510,23 @@ Sub SearchByPortsSystem()
             gtext(gi) = gtext(gi) & mem & " (" & SvcText(ws.Cells(r, 3)) & ")  "
         End If
     Next r
+    stepName = "結果シート確認・作成"
     Set res = SvcSheet("結果", True)
+    If res Is Nothing Then
+        MsgBox "「結果」シートを用意できませんでした。ブックのシート構成が保護されていないか確認してください。"
+        Exit Sub
+    End If
+    If res.ProtectContents Then
+        MsgBox "「結果」シートが保護されています。校閲タブ → シート保護の解除をしてから実行してください。"
+        Exit Sub
+    End If
+    stepName = "結果書き出し"
     Dim o As Long
-    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
-    If o < 3 Then o = 1
+    o = SvcResultStart(res)
     res.Cells(o, 1).Value = "ポート " & target & " を含むグループ"
+    On Error Resume Next
     res.Cells(o, 1).Font.Bold = True
+    On Error GoTo ErrH
     o = o + 1
     If unknown <> "" Then
         res.Cells(o, 1).Value = "※変換できなかった入力: " & unknown
@@ -370,11 +555,15 @@ Sub SearchByPortsSystem()
         Next gi
     Next pass
     If hit = 0 Then res.Cells(o, 1).Value = "該当グループなし（新規作成が必要かも）"
-    res.Columns("A").AutoFit
-    If res.Columns("A").ColumnWidth > 60 Then res.Columns("A").ColumnWidth = 60
-    res.Columns("B").ColumnWidth = 80
+    stepName = "結果表示"
+    Call SvcSetWidths(res, Array(60, 80))
+    On Error Resume Next
+    If res.Visible <> xlSheetVisible Then res.Visible = xlSheetVisible
     res.Activate
+    On Error GoTo ErrH
     Exit Sub
 ErrH:
-    MsgBox "エラー " & Err.Number & ": " & Err.Description
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub

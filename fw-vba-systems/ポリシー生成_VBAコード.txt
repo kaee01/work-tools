@@ -4,6 +4,7 @@
 ' 2. Alt+F8 → SetupPolicySystem を実行（入力シートとボタンができる）
 ' 3. 入力シートに1行1ポリシーで入れる（複数はカンマ区切り）
 ' 4. 「ポリシー生成」ボタン → 結果シートに双方向（順方向＋逆方向-REV）のsetコマンドが追記される
+' ※Setupは再実行OK。既存データ・既存の見出しは上書きしない（空のセルにだけ書く）
 
 Function PolText(c As Range) As String
     If IsError(c.Value) Then
@@ -16,15 +17,48 @@ Function PolText(c As Range) As String
 End Function
 
 Function PolSheet(nm As String, createIt As Boolean) As Worksheet
-    Dim ws As Worksheet
+    ' 同名シートがあればそれを使う。無ければ作る。
+    ' ブック保護などで作れない場合は Nothing を返す（呼び出し側で案内する）
+    Dim ws As Worksheet, sh As Object
     On Error Resume Next
     Set ws = Worksheets(nm)
     On Error GoTo 0
-    If ws Is Nothing And createIt Then
+    If Not ws Is Nothing Then
+        Set PolSheet = ws
+        Exit Function
+    End If
+    ' グラフシート等、ワークシート以外で同名があると名前変更で1004になる
+    For Each sh In Sheets
+        If StrComp(sh.Name, nm, vbTextCompare) = 0 Then
+            Set PolSheet = Nothing
+            Exit Function
+        End If
+    Next sh
+    If createIt Then
+        On Error Resume Next
         Set ws = Worksheets.Add(After:=Worksheets(Worksheets.Count))
-        ws.Name = nm
+        If Not ws Is Nothing Then ws.Name = nm
+        On Error GoTo 0
+        If Not ws Is Nothing Then
+            If StrComp(ws.Name, nm, vbTextCompare) <> 0 Then Set ws = Nothing
+        End If
     End If
     Set PolSheet = ws
+End Function
+
+Function PolCanWrite(c As Range) As Boolean
+    ' 空で、結合セルの一部でないセルだけ書いてよい
+    ' （結合セルの一部への書き込みはExcelでエラー1004になる）
+    Dim ok As Boolean
+    ok = (PolText(c) = "")
+    If ok Then
+        On Error Resume Next
+        If c.MergeCells Then
+            If c.Address <> c.MergeArea.Cells(1, 1).Address Then ok = False
+        End If
+        On Error GoTo 0
+    End If
+    PolCanWrite = ok
 End Function
 
 Function PolLastRow(ws As Worksheet) As Long
@@ -74,46 +108,114 @@ Function BracketList(v As Variant) As String
 End Function
 
 Sub SetupPolicySystem()
+    Dim stepName As String
+    On Error GoTo ErrH
+    stepName = "シート確認・作成"
     Dim ws As Worksheet
     Set ws = PolSheet("ポリシー入力", True)
-    Dim heads As Variant, i As Long
+    If ws Is Nothing Then
+        MsgBox "「ポリシー入力」シートを用意できませんでした。" & vbCrLf & _
+               "ブックのシート構成が保護されていないか、同名のグラフシートが無いか確認してください。" & vbCrLf & _
+               "既存データは変更していません。"
+        Exit Sub
+    End If
+    stepName = "シート表示"
+    On Error Resume Next
+    If ws.Visible <> xlSheetVisible Then ws.Visible = xlSheetVisible
+    On Error GoTo ErrH
+    If ws.ProtectContents Then
+        MsgBox "「ポリシー入力」シートが保護されています。" & vbCrLf & _
+               "校閲タブ → シート保護の解除をしてから、もう一度 SetupPolicySystem を実行してください。" & vbCrLf & _
+               "既存データは変更していません。"
+        Exit Sub
+    End If
+    stepName = "見出し行"
+    Dim heads As Variant, i As Long, c As Range
     heads = Array("ポリシー名", "送信元ゾーン", "宛先ゾーン", "送信元オブジェクト", "宛先オブジェクト", "サービスオブジェクト", "アクション")
     For i = 0 To UBound(heads)
-        ws.Cells(1, i + 1).Value = heads(i)
-        ws.Cells(1, i + 1).Font.Bold = True
-        ws.Cells(1, i + 1).Interior.Color = RGB(31, 58, 95)
-        ws.Cells(1, i + 1).Font.Color = RGB(255, 255, 255)
+        Set c = ws.Cells(1, i + 1)
+        ' 既存の見出し・結合タイトル行は上書きしない。空のセルにだけ書く
+        If PolCanWrite(c) Then
+            c.Value = heads(i)
+            On Error Resume Next
+            c.Font.Bold = True
+            c.Interior.Color = RGB(31, 58, 95)
+            c.Font.Color = RGB(255, 255, 255)
+            On Error GoTo ErrH
+        End If
     Next i
-    ' サンプル行は空の時だけ（実データを上書きしない）
+    stepName = "サンプル行"
+    ' サンプル行は表が空の時だけ（実データを上書きしない）
     If PolLastRow(ws) < 2 Then
-        ws.Cells(2, 1).Value = "POLICY-001"
-        ws.Cells(2, 2).Value = "trust"
-        ws.Cells(2, 3).Value = "untrust"
-        ws.Cells(2, 4).Value = "SRC_HOST"
-        ws.Cells(2, 5).Value = "DST_HOST"
-        ws.Cells(2, 6).Value = "SVC_HTTPS"
-        ws.Cells(2, 7).Value = "allow"
+        Dim sample As Variant
+        sample = Array("POLICY-001", "trust", "untrust", "SRC_HOST", "DST_HOST", "SVC_HTTPS", "allow")
+        For i = 0 To UBound(sample)
+            Set c = ws.Cells(2, i + 1)
+            If PolCanWrite(c) Then c.Value = sample(i)
+        Next i
     End If
-    ws.Columns("A:G").AutoFit
-    Dim j As Long
+    stepName = "列幅"
+    ' AutoFitは保護・結合状態で1004になり得るので固定幅を個別に設定（失敗しても続行）
+    On Error Resume Next
+    Dim widths As Variant
+    widths = Array(18, 14, 14, 22, 22, 22, 12)
+    For i = 0 To UBound(widths)
+        ws.Columns(i + 1).ColumnWidth = widths(i)
+    Next i
+    On Error GoTo ErrH
+    stepName = "ボタン作成"
+    Dim btnOk As Boolean, j As Long, actName As String
+    On Error Resume Next
     For j = ws.Buttons.Count To 1 Step -1
-        If ws.Buttons(j).OnAction = "MakePolicySystemBoth" Then ws.Buttons(j).Delete
+        actName = ""
+        actName = ws.Buttons(j).OnAction
+        If actName = "MakePolicySystemBoth" Then ws.Buttons(j).Delete
     Next j
+    Err.Clear
     Dim btn As Button
     Set btn = ws.Buttons.Add(20, 120, 160, 36)
-    btn.Caption = "ポリシー生成"
-    btn.OnAction = "MakePolicySystemBoth"
+    If Not btn Is Nothing Then
+        btn.Caption = "ポリシー生成"
+        btn.OnAction = "MakePolicySystemBoth"
+        btnOk = (Err.Number = 0)
+    End If
+    On Error GoTo ErrH
+    stepName = "シート表示切替"
+    On Error Resume Next
     ws.Activate
-    MsgBox "ポリシー入力シートとボタンを作りました"
+    On Error GoTo ErrH
+    If btnOk Then
+        MsgBox "ポリシー入力シートとボタンを作りました（既存データはそのままです）"
+    Else
+        MsgBox "ポリシー入力シートを用意しましたが、ボタンを作れませんでした。" & vbCrLf & _
+               "Alt+F8 → MakePolicySystemBoth で実行してください。"
+    End If
+    Exit Sub
+ErrH:
+    MsgBox "SetupPolicySystem エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。既存データは上書きしていません。"
 End Sub
 
 Function PolResultStart(title As String) As Long
     Dim res As Worksheet, o As Long
     Set res = PolSheet("結果", True)
+    If res Is Nothing Then
+        PolResultStart = 0
+        Exit Function
+    End If
     o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
     If o < 3 Then o = 1
+    ' 結合セルの途中行には書けないので、書ける行まで下げる
+    Dim guard As Long
+    Do While Not PolCanWrite(res.Cells(o, 1)) And PolText(res.Cells(o, 1)) = "" And guard < 100
+        o = o + 1
+        guard = guard + 1
+    Loop
     res.Cells(o, 1).Value = title & " " & Format(Now, "yyyy-mm-dd hh:mm") & " ==="
+    On Error Resume Next
     res.Cells(o, 1).Font.Bold = True
+    On Error GoTo 0
     PolResultStart = o + 1
 End Function
 
@@ -131,14 +233,25 @@ Sub MakePolicySystemBoth()
 End Sub
 
 Sub PolMake(multi As Boolean, both As Boolean)
+    Dim stepName As String
     On Error GoTo ErrH
+    stepName = "入力シート確認"
     Dim ws As Worksheet, res As Worksheet
     Set ws = PolSheet("ポリシー入力", False)
     If ws Is Nothing Then
         MsgBox "先に SetupPolicySystem を実行してください"
         Exit Sub
     End If
+    stepName = "結果シート確認・作成"
     Set res = PolSheet("結果", True)
+    If res Is Nothing Then
+        MsgBox "「結果」シートを用意できませんでした。ブックのシート構成が保護されていないか確認してください。"
+        Exit Sub
+    End If
+    If res.ProtectContents Then
+        MsgBox "「結果」シートが保護されています。校閲タブ → シート保護の解除をしてから実行してください。"
+        Exit Sub
+    End If
     Dim title As String
     If both Then
         title = "=== ポリシー生成（双方向）"
@@ -147,8 +260,14 @@ Sub PolMake(multi As Boolean, both As Boolean)
     Else
         title = "=== ポリシー生成"
     End If
+    stepName = "結果書き出し開始"
     Dim o As Long
     o = PolResultStart(title)
+    If o = 0 Then
+        MsgBox "「結果」シートを用意できませんでした。ブックのシート構成が保護されていないか確認してください。"
+        Exit Sub
+    End If
+    stepName = "ポリシー生成"
     Dim lastR As Long, r As Long, cnt As Long
     lastR = PolLastRow(ws)
     For r = 2 To lastR
@@ -181,9 +300,15 @@ Sub PolMake(multi As Boolean, both As Boolean)
         End If
     Next r
     If cnt = 0 Then res.Cells(o, 1).Value = "入力行がありません"
+    stepName = "結果表示"
+    On Error Resume Next
     res.Columns("A").ColumnWidth = 120
+    If res.Visible <> xlSheetVisible Then res.Visible = xlSheetVisible
     res.Activate
+    On Error GoTo ErrH
     Exit Sub
 ErrH:
-    MsgBox "エラー " & Err.Number & ": " & Err.Description
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: " & stepName & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub
