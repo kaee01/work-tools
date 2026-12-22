@@ -1,4 +1,7 @@
-' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-22e・現場形式11行出力・順逆の間に空行）
+' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-22f・現場形式11行出力・順逆の間に空行・ボタン2つ）
+' ※2026-12-22f修正: ボタンを2つに作り替え。旧「ポリシー生成」ボタンは削除し、
+'   「双方向で生成」（順11行＋空行＋逆11行）と「順方向のみ生成」（順11行のみ）の2つだけにする。
+'   Setup再実行時は既存ボタンを全削除してから2つ作り直すので、ボタンは増えない。
 ' ※2026-12-22e修正: ノイズ行を削除（source-user any / source-hip any / destination-hip any /
 '   log-setting）。出力は11行、ログは log-start yes のみ。
 ' ※2026-12-22d修正: 双方向生成時、順方向と逆方向の間に空行1行を入れる。
@@ -41,9 +44,11 @@
 ' 使い方:
 ' 1. 古いモジュールが残っていたら先に解放する（Alt+F11 → 標準モジュール右クリック → 解放 → いいえ）
 ' 2. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
-' 3. Alt+F8 → SetupPolicySystem を実行（入力シートとボタンができる）
+' 3. Alt+F8 → SetupPolicySystem を実行（入力シートとボタン2つができる）
 ' 4. 入力シートに1行1ポリシーで入れる（複数はカンマ区切り）
-' 5. 「ポリシー生成」ボタン → 結果シートに双方向（順方向11行＋空行1行＋逆方向-REV 11行）のsetコマンドが追記される
+' 5. ボタンは2つ。結果シートにsetコマンドが追記される
+'    ・「双方向で生成」ボタン → 順方向11行＋空行1行＋逆方向-REV 11行
+'    ・「順方向のみ生成」ボタン → 順方向11行のみ
 ' ※Setupは再実行OK。既存データ・既存の見出しは上書きしない（空のセルにだけ書く）
 
 Public PolLastErr As String        ' 直近の失敗詳細（MsgBox表示用）
@@ -435,9 +440,33 @@ Function PolResultStart(title As String) As Long
     PolResultStart = 0
 End Function
 
+Function PolAddButton(ws As Worksheet, leftPos As Double, caption As String, actionName As String) As Boolean
+    ' ボタン1つを作成してマクロに接続する。失敗しても例外は出さず False を返す。
+    Dim btn As Button
+    On Error Resume Next
+    Set btn = ws.Buttons.Add(leftPos, 120, 160, 36)
+    If Err.Number <> 0 Or btn Is Nothing Then
+        PolNoteErr "ボタン作成（" & caption & "）", ws.Name, 0, Err.Number, Err.Description
+        Err.Clear
+        PolAddButton = False
+        Exit Function
+    End If
+    btn.Caption = caption
+    Err.Clear
+    btn.OnAction = actionName
+    If Err.Number <> 0 Then
+        PolNoteErr "ボタン接続（" & caption & "）", ws.Name, 0, Err.Number, Err.Description
+        Err.Clear
+        PolAddButton = False
+        Exit Function
+    End If
+    PolAddButton = True
+End Function
+
 Sub SetupPolicySystem()
     Dim stepName As String, ws As Worksheet, heads As Variant, sample As Variant
-    Dim widths As Variant, i As Long, c As Range, btnOk As Boolean, j As Long, btn As Button
+    Dim widths As Variant, i As Long, c As Range, btnOk As Boolean, j As Long
+    Dim btnBothOk As Boolean, btnFwdOk As Boolean
     On Error GoTo ErrH
     PolLastErr = ""
     stepName = "シート確認・作成"
@@ -497,35 +526,26 @@ Sub SetupPolicySystem()
     Next i
     On Error GoTo ErrH
     stepName = "ボタン作成"
-    btnOk = False
     On Error Resume Next
     For j = ws.Buttons.Count To 1 Step -1
         ws.Buttons(j).Delete
         Err.Clear
     Next j
-    Set btn = ws.Buttons.Add(20, 120, 160, 36)
-    If Err.Number = 0 And Not btn Is Nothing Then
-        btn.Caption = "ポリシー生成"
-        Err.Clear
-        btn.OnAction = "MakePolicySystemBoth"
-        btnOk = (Err.Number = 0)
-        If Not btnOk Then PolNoteErr "ボタン接続", ws.Name, 0, Err.Number, Err.Description
-    Else
-        PolNoteErr "ボタン作成", ws.Name, 0, Err.Number, Err.Description
-    End If
-    Err.Clear
     On Error GoTo ErrH
+    btnBothOk = PolAddButton(ws, 20, "双方向で生成", "MakePolicySystemBoth")
+    btnFwdOk = PolAddButton(ws, 200, "順方向のみ生成", "MakePolicySystem")
+    btnOk = (btnBothOk And btnFwdOk)
     stepName = "シート表示切替"
     On Error Resume Next
     ws.Activate
     Err.Clear
     On Error GoTo ErrH
     If btnOk Then
-        MsgBox "ポリシー入力シートとボタンを作りました（既存データはそのままです）"
+        MsgBox "ポリシー入力シートとボタン2つ（双方向で生成／順方向のみ生成）を作りました（既存データはそのままです）"
     Else
         MsgBox "ポリシー入力シートを用意しましたが、ボタンを作れませんでした。" & vbCrLf & _
                "詳細: " & PolLastErr & vbCrLf & _
-               "Alt+F8 → MakePolicySystemBoth で実行してください。"
+               "Alt+F8 → MakePolicySystemBoth（双方向）または MakePolicySystem（順方向のみ）で実行してください。"
     End If
     Exit Sub
 ErrH:
@@ -553,7 +573,7 @@ ErrH:
            "発生箇所: MakePolicySystemMulti" & vbCrLf & "詳細: " & PolLastErr
 End Sub
 
-' --- 双方向版（基本・ボタン接続先） ---
+' --- 双方向版（「双方向で生成」ボタン接続先） ---
 Sub MakePolicySystemBoth()
     On Error GoTo ErrH
     Call PolMake(True, True)
