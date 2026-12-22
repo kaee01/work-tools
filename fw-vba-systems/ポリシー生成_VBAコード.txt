@@ -1,4 +1,6 @@
-' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-21）
+' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-22・エラー1004対策）
+' ※2026-12-22修正: 結果タイトルが「===」始まりだとExcelが数式と解釈して1004になるため除去。
+'   結果シートの結合セル・既存行を避けて書く。Setup時は古いボタンを全部消して付け直す。
 ' 使い方:
 ' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
 ' 2. Alt+F8 → SetupPolicySystem を実行（入力シートとボタンができる）
@@ -7,6 +9,7 @@
 ' ※Setupは再実行OK。既存データ・既存の見出しは上書きしない（空のセルにだけ書く）
 
 Function PolText(c As Range) As String
+    On Error Resume Next
     If IsError(c.Value) Then
         PolText = ""
     ElseIf IsEmpty(c.Value) Then
@@ -14,6 +17,8 @@ Function PolText(c As Range) As String
     Else
         PolText = Trim(CStr(c.Value))
     End If
+    If Err.Number <> 0 Then PolText = ""
+    On Error GoTo 0
 End Function
 
 Function PolSheet(nm As String, createIt As Boolean) As Worksheet
@@ -40,7 +45,15 @@ Function PolSheet(nm As String, createIt As Boolean) As Worksheet
         If Not ws Is Nothing Then ws.Name = nm
         On Error GoTo 0
         If Not ws Is Nothing Then
-            If StrComp(ws.Name, nm, vbTextCompare) <> 0 Then Set ws = Nothing
+            If StrComp(ws.Name, nm, vbTextCompare) <> 0 Then
+                ' 名前を付けられなかった空シートを残さない
+                On Error Resume Next
+                Application.DisplayAlerts = False
+                ws.Delete
+                Application.DisplayAlerts = True
+                On Error GoTo 0
+                Set ws = Nothing
+            End If
         End If
     End If
     Set PolSheet = ws
@@ -81,7 +94,7 @@ End Function
 
 Function BracketList(v As Variant) As String
     Dim s As String
-    If IsError(v) Or IsEmpty(v) Then
+    If IsError(v) Or IsEmpty(v) Or IsArray(v) Or IsObject(v) Then
         BracketList = "any"
         Exit Function
     End If
@@ -164,12 +177,11 @@ Sub SetupPolicySystem()
     Next i
     On Error GoTo ErrH
     stepName = "ボタン作成"
-    Dim btnOk As Boolean, j As Long, actName As String
+    Dim btnOk As Boolean, j As Long
     On Error Resume Next
     For j = ws.Buttons.Count To 1 Step -1
-        actName = ""
-        actName = ws.Buttons(j).OnAction
-        If actName = "MakePolicySystemBoth" Then ws.Buttons(j).Delete
+        ' 古い接続先のボタンも残さないため、このシートのボタンは全部消して付け直す
+        ws.Buttons(j).Delete
     Next j
     Err.Clear
     Dim btn As Button
@@ -197,6 +209,76 @@ ErrH:
            "この画面の内容をそのまま伝えてください。既存データは上書きしていません。"
 End Sub
 
+Function PolRowWritable(res As Worksheet, o As Long) As Boolean
+    ' 結果シートの行oのA列に書いてよいか（空で、結合セルでないこと）
+    ' 結合セルの左上以外への書き込みはExcelでエラー1004になるため、結合行は丸ごと避ける
+    Dim c As Range
+    On Error Resume Next
+    If o < 1 Or o > res.Rows.Count Then
+        PolRowWritable = False
+        Exit Function
+    End If
+    Set c = res.Cells(o, 1)
+    If Err.Number <> 0 Or c Is Nothing Then
+        PolRowWritable = False
+        Exit Function
+    End If
+    If PolText(c) <> "" Then
+        PolRowWritable = False
+        Exit Function
+    End If
+    If c.MergeCells Then
+        PolRowWritable = False
+        Exit Function
+    End If
+    PolRowWritable = True
+    On Error GoTo 0
+End Function
+
+Function PolWriteLine(res As Worksheet, o As Long, txt As String, boldIt As Boolean) As Long
+    ' 結果シートA列に1行書く。書けない行（既存データ・結合セル）は飛ばす。
+    ' 戻り値=次に書く行。書けなかった場合は0。
+    ' ※「=」始まりの文字列はExcelが数式と解釈して1004になるため、文字列書式にしてから書く
+    Dim guard As Long, chunk As String, rest As String
+    rest = txt
+    Do
+        guard = 0
+        Do While Not PolRowWritable(res, o) And guard < 10000
+            o = o + 1
+            guard = guard + 1
+            If o > res.Rows.Count Then
+                PolWriteLine = 0
+                Exit Function
+            End If
+        Loop
+        If Not PolRowWritable(res, o) Then
+            PolWriteLine = 0
+            Exit Function
+        End If
+        ' セル上限32767文字を超える行は分割して書く（超えると1004になる）
+        If Len(rest) > 30000 Then
+            chunk = Left(rest, 30000)
+            rest = Mid(rest, 30001)
+        Else
+            chunk = rest
+            rest = ""
+        End If
+        On Error Resume Next
+        res.Cells(o, 1).NumberFormat = "@"
+        Err.Clear
+        res.Cells(o, 1).Value = chunk
+        If Err.Number <> 0 Then
+            On Error GoTo 0
+            PolWriteLine = 0
+            Exit Function
+        End If
+        If boldIt Then res.Cells(o, 1).Font.Bold = True
+        On Error GoTo 0
+        o = o + 1
+    Loop While rest <> ""
+    PolWriteLine = o
+End Function
+
 Function PolResultStart(title As String) As Long
     Dim res As Worksheet, o As Long
     Set res = PolSheet("結果", True)
@@ -206,30 +288,40 @@ Function PolResultStart(title As String) As Long
     End If
     o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
     If o < 3 Then o = 1
-    ' 結合セルの途中行には書けないので、書ける行まで下げる
-    Dim guard As Long
-    Do While Not PolCanWrite(res.Cells(o, 1)) And PolText(res.Cells(o, 1)) = "" And guard < 100
-        o = o + 1
-        guard = guard + 1
-    Loop
-    res.Cells(o, 1).Value = title & " " & Format(Now, "yyyy-mm-dd hh:mm") & " ==="
-    On Error Resume Next
-    res.Cells(o, 1).Font.Bold = True
-    On Error GoTo 0
-    PolResultStart = o + 1
+    ' タイトルは「=」で始めない（Excelが数式と解釈してエラー1004になる）
+    o = PolWriteLine(res, o, title & " " & Format(Now, "yyyy-mm-dd hh:mm") & " ===", True)
+    PolResultStart = o
 End Function
 
 Sub MakePolicySystem()
+    On Error GoTo ErrH
     Call PolMake(False, False)
+    Exit Sub
+ErrH:
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: MakePolicySystem" & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub
 
 Sub MakePolicySystemMulti()
+    On Error GoTo ErrH
     Call PolMake(True, False)
+    Exit Sub
+ErrH:
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: MakePolicySystemMulti" & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub
 
 ' --- 双方向版（基本・ボタン接続先） ---
 Sub MakePolicySystemBoth()
+    On Error GoTo ErrH
     Call PolMake(True, True)
+    Exit Sub
+ErrH:
+    MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
+           "発生箇所: MakePolicySystemBoth" & vbCrLf & _
+           "この画面の内容をそのまま伝えてください。"
 End Sub
 
 Sub PolMake(multi As Boolean, both As Boolean)
@@ -254,11 +346,11 @@ Sub PolMake(multi As Boolean, both As Boolean)
     End If
     Dim title As String
     If both Then
-        title = "=== ポリシー生成（双方向）"
+        title = "ポリシー生成（双方向）"
     ElseIf multi Then
-        title = "=== ポリシー生成（複数対応）"
+        title = "ポリシー生成（複数対応）"
     Else
-        title = "=== ポリシー生成"
+        title = "ポリシー生成"
     End If
     stepName = "結果書き出し開始"
     Dim o As Long
@@ -282,8 +374,14 @@ Sub PolMake(multi As Boolean, both As Boolean)
             line = line & " destination " & BracketList(ws.Cells(r, 5).Value)
             line = line & " service " & BracketList(ws.Cells(r, 6).Value)
             line = line & " action " & LCase(act)
-            res.Cells(o, 1).Value = line
-            o = o + 1
+            stepName = "結果書き出し（入力" & r & "行目 " & PolText(ws.Cells(r, 1)) & "）"
+            o = PolWriteLine(res, o, line, False)
+            If o = 0 Then
+                MsgBox "「結果」シートに書ける空き行がありませんでした。" & vbCrLf & _
+                       "発生箇所: " & stepName & vbCrLf & _
+                       "結果シートの結合セルや末尾のデータを確認してください。"
+                Exit Sub
+            End If
             cnt = cnt + 1
             If both Then
                 Dim rline As String
@@ -294,12 +392,21 @@ Sub PolMake(multi As Boolean, both As Boolean)
                 rline = rline & " destination " & BracketList(ws.Cells(r, 4).Value)
                 rline = rline & " service " & BracketList(ws.Cells(r, 6).Value)
                 rline = rline & " action " & LCase(act)
-                res.Cells(o, 1).Value = rline
-                o = o + 1
+                stepName = "結果書き出し・逆方向（入力" & r & "行目 " & PolText(ws.Cells(r, 1)) & "-REV）"
+                o = PolWriteLine(res, o, rline, False)
+                If o = 0 Then
+                    MsgBox "「結果」シートに書ける空き行がありませんでした。" & vbCrLf & _
+                           "発生箇所: " & stepName & vbCrLf & _
+                           "結果シートの結合セルや末尾のデータを確認してください。"
+                    Exit Sub
+                End If
             End If
         End If
     Next r
-    If cnt = 0 Then res.Cells(o, 1).Value = "入力行がありません"
+    If cnt = 0 Then
+        stepName = "結果書き出し（入力行なし）"
+        o = PolWriteLine(res, o, "入力行がありません", False)
+    End If
     stepName = "結果表示"
     On Error Resume Next
     res.Columns("A").ColumnWidth = 120
