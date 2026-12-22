@@ -1,15 +1,34 @@
-' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-22・エラー1004対策）
+' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-22b・エラー1004再発対策）
+' ※2026-12-22b修正（実Excelで「結果書き出し開始」1004再発を受けて全経路を保護）:
+'   - 全操作（シート作成・改名・End(xlUp)・結合判定・書式・書き込み・太字・表示切替）に
+'     エラーハンドリングを入れ、どの操作も例外を外へ出さない。
+'   - Worksheets/Sheets は ThisWorkbook で修飾（別ブックがアクティブでも誤爆しない）。
+'   - 「結果」シートが保護・満杯・書き込み不可なら 結果_2、結果_3… へ自動フォールバック。
+'   - 書き込みに失敗した行は飛ばして次の行へ（最大200行まで試行）。
+'   - 失敗時は MsgBox に「発生箇所＋シート名＋行＋操作＋エラー番号/内容」を表示。
 ' ※2026-12-22修正: 結果タイトルが「===」始まりだとExcelが数式と解釈して1004になるため除去。
-'   結果シートの結合セル・既存行を避けて書く。Setup時は古いボタンを全部消して付け直す。
 ' 使い方:
-' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
-' 2. Alt+F8 → SetupPolicySystem を実行（入力シートとボタンができる）
-' 3. 入力シートに1行1ポリシーで入れる（複数はカンマ区切り）
-' 4. 「ポリシー生成」ボタン → 結果シートに双方向（順方向＋逆方向-REV）のsetコマンドが追記される
+' 1. 古いモジュールが残っていたら先に解放する（Alt+F11 → 標準モジュール右クリック → 解放 → いいえ）
+' 2. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
+' 3. Alt+F8 → SetupPolicySystem を実行（入力シートとボタンができる）
+' 4. 入力シートに1行1ポリシーで入れる（複数はカンマ区切り）
+' 5. 「ポリシー生成」ボタン → 結果シートに双方向（順方向＋逆方向-REV）のsetコマンドが追記される
 ' ※Setupは再実行OK。既存データ・既存の見出しは上書きしない（空のセルにだけ書く）
+
+Public PolLastErr As String        ' 直近の失敗詳細（MsgBox表示用）
+Public PolResultSheetName As String ' 実際に書き込んだ結果シート名
+
+Sub PolNoteErr(op As String, sheetName As String, rowNum As Long, errNum As Long, errDesc As String)
+    PolLastErr = "操作:" & op & " / シート:" & sheetName & " / 行:" & rowNum & _
+                 " / エラー" & errNum & ": " & errDesc
+End Sub
 
 Function PolText(c As Range) As String
     On Error Resume Next
+    If c Is Nothing Then
+        PolText = ""
+        Exit Function
+    End If
     If IsError(c.Value) Then
         PolText = ""
     ElseIf IsEmpty(c.Value) Then
@@ -18,69 +37,129 @@ Function PolText(c As Range) As String
         PolText = Trim(CStr(c.Value))
     End If
     If Err.Number <> 0 Then PolText = ""
+    Err.Clear
+    On Error GoTo 0
+End Function
+
+Function PolCellVal(ws As Worksheet, r As Long, col As Long) As Variant
+    On Error Resume Next
+    PolCellVal = ws.Cells(r, col).Value
+    If Err.Number <> 0 Then PolCellVal = ""
+    Err.Clear
     On Error GoTo 0
 End Function
 
 Function PolSheet(nm As String, createIt As Boolean) As Worksheet
-    ' 同名シートがあればそれを使う。無ければ作る。
-    ' ブック保護などで作れない場合は Nothing を返す（呼び出し側で案内する）
-    Dim ws As Worksheet, sh As Object
+    ' 同名シートがあればそれを使う。無ければ作る。失敗しても例外は出さず Nothing を返す。
+    Dim ws As Worksheet, sh As Object, lastSh As Object, alertsWas As Boolean
     On Error Resume Next
-    Set ws = Worksheets(nm)
-    On Error GoTo 0
-    If Not ws Is Nothing Then
+    Set ws = ThisWorkbook.Worksheets(nm)
+    If Err.Number = 0 And Not ws Is Nothing Then
+        Err.Clear
+        On Error GoTo 0
         Set PolSheet = ws
         Exit Function
     End If
+    Err.Clear
+    Set ws = Nothing
     ' グラフシート等、ワークシート以外で同名があると名前変更で1004になる
-    For Each sh In Sheets
-        If StrComp(sh.Name, nm, vbTextCompare) = 0 Then
+    ' ※名前比較は vbBinaryCompare（ロケール依存のテキスト比較の誤判定を避ける）
+    For Each sh In ThisWorkbook.Sheets
+        If Err.Number <> 0 Then Err.Clear
+        If StrComp(sh.Name, nm, vbBinaryCompare) = 0 Then
+            PolNoteErr "シート確認（同名の非ワークシートあり）", nm, 0, 1004, "同名シートがワークシートではありません"
+            On Error GoTo 0
             Set PolSheet = Nothing
             Exit Function
         End If
     Next sh
-    If createIt Then
-        On Error Resume Next
-        Set ws = Worksheets.Add(After:=Worksheets(Worksheets.Count))
-        If Not ws Is Nothing Then ws.Name = nm
+    Err.Clear
+    If Not createIt Then
         On Error GoTo 0
-        If Not ws Is Nothing Then
-            If StrComp(ws.Name, nm, vbTextCompare) <> 0 Then
-                ' 名前を付けられなかった空シートを残さない
-                On Error Resume Next
-                Application.DisplayAlerts = False
-                ws.Delete
-                Application.DisplayAlerts = True
-                On Error GoTo 0
-                Set ws = Nothing
-            End If
-        End If
+        Set PolSheet = Nothing
+        Exit Function
     End If
+    ' 作成（末尾に追加。失敗したら位置指定なしで再試行）
+    Set lastSh = ThisWorkbook.Sheets(ThisWorkbook.Sheets.Count)
+    Err.Clear
+    Set ws = ThisWorkbook.Worksheets.Add(After:=lastSh)
+    If Err.Number <> 0 Or ws Is Nothing Then
+        PolNoteErr "シート作成", nm, 0, Err.Number, Err.Description
+        Err.Clear
+        Set ws = ThisWorkbook.Worksheets.Add
+    End If
+    If Err.Number <> 0 Or ws Is Nothing Then
+        PolNoteErr "シート作成（再試行）", nm, 0, Err.Number, Err.Description
+        Err.Clear
+        On Error GoTo 0
+        Set PolSheet = Nothing
+        Exit Function
+    End If
+    Err.Clear
+    ws.Name = nm
+    If Err.Number <> 0 Or StrComp(ws.Name, nm, vbBinaryCompare) <> 0 Then
+        PolNoteErr "シート改名", nm, 0, Err.Number, Err.Description
+        ' 名前を付けられなかった空シートを残さない
+        alertsWas = Application.DisplayAlerts
+        Application.DisplayAlerts = False
+        Err.Clear
+        ws.Delete
+        Application.DisplayAlerts = alertsWas
+        Err.Clear
+        On Error GoTo 0
+        Set PolSheet = Nothing
+        Exit Function
+    End If
+    Err.Clear
+    On Error GoTo 0
     Set PolSheet = ws
 End Function
 
 Function PolCanWrite(c As Range) As Boolean
     ' 空で、結合セルの一部でないセルだけ書いてよい
-    ' （結合セルの一部への書き込みはExcelでエラー1004になる）
-    Dim ok As Boolean
-    ok = (PolText(c) = "")
-    If ok Then
-        On Error Resume Next
-        If c.MergeCells Then
-            If c.Address <> c.MergeArea.Cells(1, 1).Address Then ok = False
-        End If
-        On Error GoTo 0
+    Dim mc As Variant
+    On Error Resume Next
+    If c Is Nothing Then
+        PolCanWrite = False
+        Exit Function
     End If
-    PolCanWrite = ok
+    If PolText(c) <> "" Then
+        PolCanWrite = False
+        Exit Function
+    End If
+    mc = c.MergeCells
+    If Err.Number = 0 And VarType(mc) = vbBoolean Then
+        If mc Then
+            If c.Address <> c.MergeArea.Cells(1, 1).Address Then
+                PolCanWrite = False
+                Exit Function
+            End If
+        End If
+    End If
+    Err.Clear
+    On Error GoTo 0
+    PolCanWrite = True
 End Function
 
 Function PolLastRow(ws As Worksheet) As Long
+    ' 入力シートの最終行（A〜G列）。End(xlUp) が失敗したら UsedRange、それも駄目なら1。
     Dim m As Long, col As Long, r As Long
     m = 1
+    On Error Resume Next
     For col = 1 To 7
+        Err.Clear
         r = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
-        If r > m Then m = r
+        If Err.Number = 0 And r > m Then m = r
     Next col
+    If m <= 1 Then
+        Err.Clear
+        r = ws.UsedRange.Row + ws.UsedRange.Rows.Count - 1
+        If Err.Number = 0 And r > m Then m = r
+    End If
+    If m > ws.Rows.Count Then m = ws.Rows.Count
+    If m < 1 Then m = 1
+    Err.Clear
+    On Error GoTo 0
     PolLastRow = m
 End Function
 
@@ -93,7 +172,8 @@ Function PolQuote(s As String) As String
 End Function
 
 Function BracketList(v As Variant) As String
-    Dim s As String
+    Dim s As String, parts As Variant, i As Long, outS As String, one As String
+    On Error Resume Next
     If IsError(v) Or IsEmpty(v) Or IsArray(v) Or IsObject(v) Then
         BracketList = "any"
         Exit Function
@@ -101,7 +181,8 @@ Function BracketList(v As Variant) As String
     s = Replace(CStr(v), "、", ",")
     s = Trim(StrConv(s, vbNarrow))
     s = Replace(Replace(s, "､", ","), ";", ",")
-    If s = "" Then
+    If Err.Number <> 0 Or s = "" Then
+        Err.Clear
         BracketList = "any"
         Exit Function
     End If
@@ -109,7 +190,6 @@ Function BracketList(v As Variant) As String
         BracketList = PolQuote(s)
         Exit Function
     End If
-    Dim parts As Variant, i As Long, outS As String, one As String
     parts = Split(s, ",")
     outS = "["
     For i = 0 To UBound(parts)
@@ -117,24 +197,230 @@ Function BracketList(v As Variant) As String
         If one <> "" Then outS = outS & " " & PolQuote(one)
     Next i
     outS = outS & " ]"
+    If Err.Number <> 0 Then
+        Err.Clear
+        BracketList = "any"
+        Exit Function
+    End If
+    On Error GoTo 0
     BracketList = outS
 End Function
 
+Function PolRowWritable(res As Worksheet, o As Long) As Boolean
+    ' 結果シートの行oのA列に書いてよいか（空で、結合セルでなく、保護でロックされていない）
+    Dim c As Range, mc As Variant, prot As Boolean
+    On Error Resume Next
+    If res Is Nothing Then
+        PolRowWritable = False
+        Exit Function
+    End If
+    If o < 1 Or o > res.Rows.Count Then
+        PolRowWritable = False
+        Exit Function
+    End If
+    Err.Clear
+    Set c = res.Cells(o, 1)
+    If Err.Number <> 0 Or c Is Nothing Then
+        PolNoteErr "セル取得", res.Name, o, Err.Number, Err.Description
+        Err.Clear
+        PolRowWritable = False
+        Exit Function
+    End If
+    If PolText(c) <> "" Then
+        PolRowWritable = False
+        Exit Function
+    End If
+    Err.Clear
+    mc = c.MergeCells
+    If Err.Number = 0 And VarType(mc) = vbBoolean Then
+        If mc Then
+            PolRowWritable = False
+            Exit Function
+        End If
+    End If
+    Err.Clear
+    prot = res.ProtectContents
+    If Err.Number = 0 And prot Then
+        If c.Locked Then
+            PolRowWritable = False
+            Exit Function
+        End If
+    End If
+    Err.Clear
+    On Error GoTo 0
+    PolRowWritable = True
+End Function
+
+Function PolTryWriteCell(res As Worksheet, o As Long, chunk As String, boldIt As Boolean) As Boolean
+    ' 1セルに書く。書式設定の失敗は無視。Value→Value2→QuotePrefix の順に試す。
+    Dim c As Range
+    On Error Resume Next
+    Set c = res.Cells(o, 1)
+    If Err.Number <> 0 Or c Is Nothing Then
+        PolNoteErr "セル取得", res.Name, o, Err.Number, Err.Description
+        Err.Clear
+        PolTryWriteCell = False
+        Exit Function
+    End If
+    ' 「=」始まりを数式と解釈させないため文字列書式に（失敗しても続行）
+    Err.Clear
+    c.NumberFormat = "@"
+    If Err.Number <> 0 Then PolNoteErr "文字列書式設定", res.Name, o, Err.Number, Err.Description
+    Err.Clear
+    c.Value = chunk
+    If Err.Number <> 0 Then
+        PolNoteErr "値書き込み(Value)", res.Name, o, Err.Number, Err.Description
+        Err.Clear
+        c.Value2 = chunk
+        If Err.Number <> 0 Then
+            PolNoteErr "値書き込み(Value2)", res.Name, o, Err.Number, Err.Description
+            Err.Clear
+            c.QuotePrefix = True
+            Err.Clear
+            c.Value = chunk
+            If Err.Number <> 0 Then
+                PolNoteErr "値書き込み(QuotePrefix)", res.Name, o, Err.Number, Err.Description
+                Err.Clear
+                PolTryWriteCell = False
+                Exit Function
+            End If
+        End If
+    End If
+    Err.Clear
+    If boldIt Then c.Font.Bold = True
+    If Err.Number <> 0 Then PolNoteErr "太字設定", res.Name, o, Err.Number, Err.Description
+    Err.Clear
+    On Error GoTo 0
+    PolTryWriteCell = True
+End Function
+
+Function PolWriteLine(res As Worksheet, o As Long, txt As String, boldIt As Boolean) As Long
+    ' 結果シートA列に1行書く。書けない行は飛ばす（1チャンクあたり最大200行試行）。
+    ' 戻り値=次に書く行。書けなかった場合は0。
+    Dim chunk As String, rest As String, tries As Long, wrote As Boolean
+    rest = txt
+    Do
+        If Len(rest) > 30000 Then
+            chunk = Left(rest, 30000)
+            rest = Mid(rest, 30001)
+        Else
+            chunk = rest
+            rest = ""
+        End If
+        wrote = False
+        tries = 0
+        Do While tries < 200
+            If o < 1 Then o = 1
+            If o > res.Rows.Count Then Exit Do
+            If PolRowWritable(res, o) Then
+                If PolTryWriteCell(res, o, chunk, boldIt) Then
+                    wrote = True
+                    o = o + 1
+                    Exit Do
+                End If
+            End If
+            o = o + 1
+            tries = tries + 1
+        Loop
+        If Not wrote Then
+            PolWriteLine = 0
+            Exit Function
+        End If
+    Loop While rest <> ""
+    PolWriteLine = o
+End Function
+
+Function PolResultStart(title As String) As Long
+    ' 結果シートを用意してタイトルを書き、次に書く行を返す。
+    ' 「結果」が保護・満杯・書き込み不可なら 結果_2、結果_3… へ自動で切り替える。
+    Dim names As Variant, i As Long, res As Worksheet, o As Long, o2 As Long
+    Dim ts As String, titleText As String, prot As Boolean
+    On Error Resume Next
+    ts = Format(Now, "yyyy-mm-dd hh:mm")
+    If Err.Number <> 0 Or ts = "" Then
+        Err.Clear
+        ts = CStr(Now)
+    End If
+    Err.Clear
+    On Error GoTo 0
+    ' タイトルは「=」で始めない（Excelが数式と解釈してエラー1004になる）
+    titleText = title & " " & ts & " ==="
+    names = Array("結果", "結果_2", "結果_3", "結果_4", "結果_5", "結果_6", "結果_7", "結果_8", "結果_9")
+    For i = 0 To UBound(names)
+        Set res = PolSheet(CStr(names(i)), True)
+        If Not res Is Nothing Then
+            On Error Resume Next
+            prot = res.ProtectContents
+            If Err.Number <> 0 Then prot = False
+            Err.Clear
+            On Error GoTo 0
+            If prot Then
+                PolNoteErr "結果シート保護のため次候補へ", res.Name, 0, 1004, "シートが保護されています"
+            Else
+                ' 表示状態は書き込み可否に影響しないので、失敗しても続行
+                On Error Resume Next
+                If res.Visible <> xlSheetVisible Then res.Visible = xlSheetVisible
+                Err.Clear
+                ' A列の最終行+2から書く。End(xlUp)失敗時は1行目から空き行を探す
+                o = 1
+                Err.Clear
+                o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
+                If Err.Number <> 0 Then
+                    PolNoteErr "最終行取得(End xlUp)", res.Name, 0, Err.Number, Err.Description
+                    Err.Clear
+                    o = 1
+                End If
+                On Error GoTo 0
+                If o < 1 Then o = 1
+                If o > res.Rows.Count - 10 Then
+                    PolNoteErr "結果シート満杯のため次候補へ", res.Name, o, 1004, "空き行がありません"
+                Else
+                    o2 = PolWriteLine(res, o, titleText, True)
+                    If o2 > 0 Then
+                        PolResultSheetName = res.Name
+                        PolResultStart = o2
+                        Exit Function
+                    End If
+                    PolNoteErr "タイトル書き込み不可のため次候補へ", res.Name, o, 1004, PolLastErr
+                End If
+            End If
+        End If
+    Next i
+    ' 最後の手段: 日時付きの新規シート名
+    On Error Resume Next
+    ts = Format(Now, "yyyymmdd_hhnnss")
+    If Err.Number <> 0 Or ts = "" Then ts = "new"
+    Err.Clear
+    On Error GoTo 0
+    Set res = PolSheet("結果_" & ts, True)
+    If Not res Is Nothing Then
+        o2 = PolWriteLine(res, 1, titleText, True)
+        If o2 > 0 Then
+            PolResultSheetName = res.Name
+            PolResultStart = o2
+            Exit Function
+        End If
+    End If
+    PolResultStart = 0
+End Function
+
 Sub SetupPolicySystem()
-    Dim stepName As String
+    Dim stepName As String, ws As Worksheet, heads As Variant, sample As Variant
+    Dim widths As Variant, i As Long, c As Range, btnOk As Boolean, j As Long, btn As Button
     On Error GoTo ErrH
+    PolLastErr = ""
     stepName = "シート確認・作成"
-    Dim ws As Worksheet
     Set ws = PolSheet("ポリシー入力", True)
     If ws Is Nothing Then
         MsgBox "「ポリシー入力」シートを用意できませんでした。" & vbCrLf & _
-               "ブックのシート構成が保護されていないか、同名のグラフシートが無いか確認してください。" & vbCrLf & _
-               "既存データは変更していません。"
+               "詳細: " & PolLastErr & vbCrLf & _
+               "ブックのシート構成が保護されていないか確認してください。既存データは変更していません。"
         Exit Sub
     End If
     stepName = "シート表示"
     On Error Resume Next
     If ws.Visible <> xlSheetVisible Then ws.Visible = xlSheetVisible
+    Err.Clear
     On Error GoTo ErrH
     If ws.ProtectContents Then
         MsgBox "「ポリシー入力」シートが保護されています。" & vbCrLf & _
@@ -143,155 +429,80 @@ Sub SetupPolicySystem()
         Exit Sub
     End If
     stepName = "見出し行"
-    Dim heads As Variant, i As Long, c As Range
     heads = Array("ポリシー名", "送信元ゾーン", "宛先ゾーン", "送信元オブジェクト", "宛先オブジェクト", "サービスオブジェクト", "アクション")
     For i = 0 To UBound(heads)
         Set c = ws.Cells(1, i + 1)
-        ' 既存の見出し・結合タイトル行は上書きしない。空のセルにだけ書く
         If PolCanWrite(c) Then
-            c.Value = heads(i)
             On Error Resume Next
+            c.Value = heads(i)
+            If Err.Number <> 0 Then PolNoteErr "見出し書き込み", ws.Name, 1, Err.Number, Err.Description
+            Err.Clear
             c.Font.Bold = True
             c.Interior.Color = RGB(31, 58, 95)
             c.Font.Color = RGB(255, 255, 255)
+            Err.Clear
             On Error GoTo ErrH
         End If
     Next i
     stepName = "サンプル行"
-    ' サンプル行は表が空の時だけ（実データを上書きしない）
     If PolLastRow(ws) < 2 Then
-        Dim sample As Variant
         sample = Array("POLICY-001", "trust", "untrust", "SRC_HOST", "DST_HOST", "SVC_HTTPS", "allow")
         For i = 0 To UBound(sample)
             Set c = ws.Cells(2, i + 1)
-            If PolCanWrite(c) Then c.Value = sample(i)
+            If PolCanWrite(c) Then
+                On Error Resume Next
+                c.Value = sample(i)
+                Err.Clear
+                On Error GoTo ErrH
+            End If
         Next i
     End If
     stepName = "列幅"
-    ' AutoFitは保護・結合状態で1004になり得るので固定幅を個別に設定（失敗しても続行）
     On Error Resume Next
-    Dim widths As Variant
     widths = Array(18, 14, 14, 22, 22, 22, 12)
     For i = 0 To UBound(widths)
         ws.Columns(i + 1).ColumnWidth = widths(i)
+        Err.Clear
     Next i
     On Error GoTo ErrH
     stepName = "ボタン作成"
-    Dim btnOk As Boolean, j As Long
+    btnOk = False
     On Error Resume Next
     For j = ws.Buttons.Count To 1 Step -1
-        ' 古い接続先のボタンも残さないため、このシートのボタンは全部消して付け直す
         ws.Buttons(j).Delete
+        Err.Clear
     Next j
-    Err.Clear
-    Dim btn As Button
     Set btn = ws.Buttons.Add(20, 120, 160, 36)
-    If Not btn Is Nothing Then
+    If Err.Number = 0 And Not btn Is Nothing Then
         btn.Caption = "ポリシー生成"
+        Err.Clear
         btn.OnAction = "MakePolicySystemBoth"
         btnOk = (Err.Number = 0)
+        If Not btnOk Then PolNoteErr "ボタン接続", ws.Name, 0, Err.Number, Err.Description
+    Else
+        PolNoteErr "ボタン作成", ws.Name, 0, Err.Number, Err.Description
     End If
+    Err.Clear
     On Error GoTo ErrH
     stepName = "シート表示切替"
     On Error Resume Next
     ws.Activate
+    Err.Clear
     On Error GoTo ErrH
     If btnOk Then
         MsgBox "ポリシー入力シートとボタンを作りました（既存データはそのままです）"
     Else
         MsgBox "ポリシー入力シートを用意しましたが、ボタンを作れませんでした。" & vbCrLf & _
+               "詳細: " & PolLastErr & vbCrLf & _
                "Alt+F8 → MakePolicySystemBoth で実行してください。"
     End If
     Exit Sub
 ErrH:
     MsgBox "SetupPolicySystem エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
            "発生箇所: " & stepName & vbCrLf & _
+           "詳細: " & PolLastErr & vbCrLf & _
            "この画面の内容をそのまま伝えてください。既存データは上書きしていません。"
 End Sub
-
-Function PolRowWritable(res As Worksheet, o As Long) As Boolean
-    ' 結果シートの行oのA列に書いてよいか（空で、結合セルでないこと）
-    ' 結合セルの左上以外への書き込みはExcelでエラー1004になるため、結合行は丸ごと避ける
-    Dim c As Range
-    On Error Resume Next
-    If o < 1 Or o > res.Rows.Count Then
-        PolRowWritable = False
-        Exit Function
-    End If
-    Set c = res.Cells(o, 1)
-    If Err.Number <> 0 Or c Is Nothing Then
-        PolRowWritable = False
-        Exit Function
-    End If
-    If PolText(c) <> "" Then
-        PolRowWritable = False
-        Exit Function
-    End If
-    If c.MergeCells Then
-        PolRowWritable = False
-        Exit Function
-    End If
-    PolRowWritable = True
-    On Error GoTo 0
-End Function
-
-Function PolWriteLine(res As Worksheet, o As Long, txt As String, boldIt As Boolean) As Long
-    ' 結果シートA列に1行書く。書けない行（既存データ・結合セル）は飛ばす。
-    ' 戻り値=次に書く行。書けなかった場合は0。
-    ' ※「=」始まりの文字列はExcelが数式と解釈して1004になるため、文字列書式にしてから書く
-    Dim guard As Long, chunk As String, rest As String
-    rest = txt
-    Do
-        guard = 0
-        Do While Not PolRowWritable(res, o) And guard < 10000
-            o = o + 1
-            guard = guard + 1
-            If o > res.Rows.Count Then
-                PolWriteLine = 0
-                Exit Function
-            End If
-        Loop
-        If Not PolRowWritable(res, o) Then
-            PolWriteLine = 0
-            Exit Function
-        End If
-        ' セル上限32767文字を超える行は分割して書く（超えると1004になる）
-        If Len(rest) > 30000 Then
-            chunk = Left(rest, 30000)
-            rest = Mid(rest, 30001)
-        Else
-            chunk = rest
-            rest = ""
-        End If
-        On Error Resume Next
-        res.Cells(o, 1).NumberFormat = "@"
-        Err.Clear
-        res.Cells(o, 1).Value = chunk
-        If Err.Number <> 0 Then
-            On Error GoTo 0
-            PolWriteLine = 0
-            Exit Function
-        End If
-        If boldIt Then res.Cells(o, 1).Font.Bold = True
-        On Error GoTo 0
-        o = o + 1
-    Loop While rest <> ""
-    PolWriteLine = o
-End Function
-
-Function PolResultStart(title As String) As Long
-    Dim res As Worksheet, o As Long
-    Set res = PolSheet("結果", True)
-    If res Is Nothing Then
-        PolResultStart = 0
-        Exit Function
-    End If
-    o = res.Cells(res.Rows.Count, 1).End(xlUp).Row + 2
-    If o < 3 Then o = 1
-    ' タイトルは「=」で始めない（Excelが数式と解釈してエラー1004になる）
-    o = PolWriteLine(res, o, title & " " & Format(Now, "yyyy-mm-dd hh:mm") & " ===", True)
-    PolResultStart = o
-End Function
 
 Sub MakePolicySystem()
     On Error GoTo ErrH
@@ -299,8 +510,7 @@ Sub MakePolicySystem()
     Exit Sub
 ErrH:
     MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
-           "発生箇所: MakePolicySystem" & vbCrLf & _
-           "この画面の内容をそのまま伝えてください。"
+           "発生箇所: MakePolicySystem" & vbCrLf & "詳細: " & PolLastErr
 End Sub
 
 Sub MakePolicySystemMulti()
@@ -309,8 +519,7 @@ Sub MakePolicySystemMulti()
     Exit Sub
 ErrH:
     MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
-           "発生箇所: MakePolicySystemMulti" & vbCrLf & _
-           "この画面の内容をそのまま伝えてください。"
+           "発生箇所: MakePolicySystemMulti" & vbCrLf & "詳細: " & PolLastErr
 End Sub
 
 ' --- 双方向版（基本・ボタン接続先） ---
@@ -320,31 +529,22 @@ Sub MakePolicySystemBoth()
     Exit Sub
 ErrH:
     MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
-           "発生箇所: MakePolicySystemBoth" & vbCrLf & _
-           "この画面の内容をそのまま伝えてください。"
+           "発生箇所: MakePolicySystemBoth" & vbCrLf & "詳細: " & PolLastErr
 End Sub
 
 Sub PolMake(multi As Boolean, both As Boolean)
-    Dim stepName As String
+    Dim stepName As String, ws As Worksheet, res As Worksheet, title As String
+    Dim o As Long, lastR As Long, r As Long, cnt As Long, failCnt As Long
+    Dim act As String, line As String, rline As String, fellBack As Boolean
     On Error GoTo ErrH
+    PolLastErr = ""
+    PolResultSheetName = ""
     stepName = "入力シート確認"
-    Dim ws As Worksheet, res As Worksheet
     Set ws = PolSheet("ポリシー入力", False)
     If ws Is Nothing Then
         MsgBox "先に SetupPolicySystem を実行してください"
         Exit Sub
     End If
-    stepName = "結果シート確認・作成"
-    Set res = PolSheet("結果", True)
-    If res Is Nothing Then
-        MsgBox "「結果」シートを用意できませんでした。ブックのシート構成が保護されていないか確認してください。"
-        Exit Sub
-    End If
-    If res.ProtectContents Then
-        MsgBox "「結果」シートが保護されています。校閲タブ → シート保護の解除をしてから実行してください。"
-        Exit Sub
-    End If
-    Dim title As String
     If both Then
         title = "ポリシー生成（双方向）"
     ElseIf multi Then
@@ -353,69 +553,91 @@ Sub PolMake(multi As Boolean, both As Boolean)
         title = "ポリシー生成"
     End If
     stepName = "結果書き出し開始"
-    Dim o As Long
     o = PolResultStart(title)
     If o = 0 Then
-        MsgBox "「結果」シートを用意できませんでした。ブックのシート構成が保護されていないか確認してください。"
+        MsgBox "結果シートに書き込めませんでした。" & vbCrLf & _
+               "発生箇所: " & stepName & vbCrLf & _
+               "詳細: " & PolLastErr & vbCrLf & _
+               "この画面の内容をそのまま伝えてください。"
+        Exit Sub
+    End If
+    Set res = PolSheet(PolResultSheetName, False)
+    If res Is Nothing Then
+        MsgBox "結果シート「" & PolResultSheetName & "」を開けませんでした。" & vbCrLf & _
+               "詳細: " & PolLastErr
         Exit Sub
     End If
     stepName = "ポリシー生成"
-    Dim lastR As Long, r As Long, cnt As Long
     lastR = PolLastRow(ws)
+    fellBack = False
     For r = 2 To lastR
         If PolText(ws.Cells(r, 1)) <> "" Then
-            Dim act As String, line As String
             act = PolText(ws.Cells(r, 7))
             If act = "" Then act = "allow"
             line = "set rulebase security rules " & PolQuote(PolText(ws.Cells(r, 1)))
-            If PolText(ws.Cells(r, 2)) <> "" Then line = line & " from " & BracketList(ws.Cells(r, 2).Value)
-            If PolText(ws.Cells(r, 3)) <> "" Then line = line & " to " & BracketList(ws.Cells(r, 3).Value)
-            line = line & " source " & BracketList(ws.Cells(r, 4).Value)
-            line = line & " destination " & BracketList(ws.Cells(r, 5).Value)
-            line = line & " service " & BracketList(ws.Cells(r, 6).Value)
+            If PolText(ws.Cells(r, 2)) <> "" Then line = line & " from " & BracketList(PolCellVal(ws, r, 2))
+            If PolText(ws.Cells(r, 3)) <> "" Then line = line & " to " & BracketList(PolCellVal(ws, r, 3))
+            line = line & " source " & BracketList(PolCellVal(ws, r, 4))
+            line = line & " destination " & BracketList(PolCellVal(ws, r, 5))
+            line = line & " service " & BracketList(PolCellVal(ws, r, 6))
             line = line & " action " & LCase(act)
             stepName = "結果書き出し（入力" & r & "行目 " & PolText(ws.Cells(r, 1)) & "）"
             o = PolWriteLine(res, o, line, False)
-            If o = 0 Then
-                MsgBox "「結果」シートに書ける空き行がありませんでした。" & vbCrLf & _
-                       "発生箇所: " & stepName & vbCrLf & _
-                       "結果シートの結合セルや末尾のデータを確認してください。"
-                Exit Sub
+            If o = 0 And Not fellBack Then
+                ' 途中で書けなくなったら別シートへ1回だけ切り替えて再試行
+                fellBack = True
+                o = PolResultStart(title & "（続き）")
+                If o > 0 Then
+                    Set res = PolSheet(PolResultSheetName, False)
+                    If Not res Is Nothing Then o = PolWriteLine(res, o, line, False)
+                End If
             End If
-            cnt = cnt + 1
+            If o = 0 Then
+                failCnt = failCnt + 1
+                o = 1
+            Else
+                cnt = cnt + 1
+            End If
             If both Then
-                Dim rline As String
                 rline = "set rulebase security rules " & PolQuote(PolText(ws.Cells(r, 1)) & "-REV")
-                If PolText(ws.Cells(r, 3)) <> "" Then rline = rline & " from " & BracketList(ws.Cells(r, 3).Value)
-                If PolText(ws.Cells(r, 2)) <> "" Then rline = rline & " to " & BracketList(ws.Cells(r, 2).Value)
-                rline = rline & " source " & BracketList(ws.Cells(r, 5).Value)
-                rline = rline & " destination " & BracketList(ws.Cells(r, 4).Value)
-                rline = rline & " service " & BracketList(ws.Cells(r, 6).Value)
+                If PolText(ws.Cells(r, 3)) <> "" Then rline = rline & " from " & BracketList(PolCellVal(ws, r, 3))
+                If PolText(ws.Cells(r, 2)) <> "" Then rline = rline & " to " & BracketList(PolCellVal(ws, r, 2))
+                rline = rline & " source " & BracketList(PolCellVal(ws, r, 5))
+                rline = rline & " destination " & BracketList(PolCellVal(ws, r, 4))
+                rline = rline & " service " & BracketList(PolCellVal(ws, r, 6))
                 rline = rline & " action " & LCase(act)
                 stepName = "結果書き出し・逆方向（入力" & r & "行目 " & PolText(ws.Cells(r, 1)) & "-REV）"
+                If o < 1 Then o = 1
                 o = PolWriteLine(res, o, rline, False)
                 If o = 0 Then
-                    MsgBox "「結果」シートに書ける空き行がありませんでした。" & vbCrLf & _
-                           "発生箇所: " & stepName & vbCrLf & _
-                           "結果シートの結合セルや末尾のデータを確認してください。"
-                    Exit Sub
+                    failCnt = failCnt + 1
+                    o = 1
                 End If
             End If
         End If
     Next r
-    If cnt = 0 Then
+    If cnt = 0 And failCnt = 0 Then
         stepName = "結果書き出し（入力行なし）"
         o = PolWriteLine(res, o, "入力行がありません", False)
     End If
     stepName = "結果表示"
     On Error Resume Next
     res.Columns("A").ColumnWidth = 120
+    Err.Clear
     If res.Visible <> xlSheetVisible Then res.Visible = xlSheetVisible
+    Err.Clear
     res.Activate
+    Err.Clear
     On Error GoTo ErrH
+    If failCnt > 0 Then
+        MsgBox failCnt & "行を書き込めませんでした。" & vbCrLf & _
+               "詳細: " & PolLastErr & vbCrLf & _
+               "この画面の内容をそのまま伝えてください。"
+    End If
     Exit Sub
 ErrH:
     MsgBox "エラー " & Err.Number & ": " & Err.Description & vbCrLf & _
            "発生箇所: " & stepName & vbCrLf & _
+           "詳細: " & PolLastErr & vbCrLf & _
            "この画面の内容をそのまま伝えてください。"
 End Sub
