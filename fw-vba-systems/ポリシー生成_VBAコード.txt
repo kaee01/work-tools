@@ -1,4 +1,6 @@
-' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-22c・現場形式15行出力）
+' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-22d・現場形式15行出力・順逆の間に空行）
+' ※2026-12-22d修正: 双方向生成時、順方向15行と逆方向15行の間に空行1行を入れる。
+'   複数ポリシー時は各ポリシーの順+逆セットの間にも空行1行。順方向のみ生成は従来どおり。
 ' ※2026-12-22c修正: 生成出力を現場形式（1項目1行・計15行）に変更。順序は下の生成例どおり。
 '   双方向は順方向15行＋逆方向15行（名前-REV、from/to・source/destination入替、他は同じ）。
 '   複数値はカンマ区切りで入力すると [ A B ] 形式、単一値はブラケットなし。空欄は any。
@@ -18,6 +20,22 @@
 '   set rulebase security rules POLICY-001 action allow
 '   set rulebase security rules POLICY-001 log-start yes
 '   set rulebase security rules POLICY-001 log-setting threat-log-forwarding
+'
+'   set rulebase security rules POLICY-001-REV profile-setting profiles virus antivirus-prof default
+'   set rulebase security rules POLICY-001-REV profile-setting profiles vulnerability threat-prof default
+'   set rulebase security rules POLICY-001-REV from ZONE-B
+'   set rulebase security rules POLICY-001-REV to ZONE-A
+'   set rulebase security rules POLICY-001-REV source DST-A
+'   set rulebase security rules POLICY-001-REV destination [ SRC-A SRC-B ]
+'   set rulebase security rules POLICY-001-REV source-user any
+'   set rulebase security rules POLICY-001-REV category any
+'   set rulebase security rules POLICY-001-REV application any
+'   set rulebase security rules POLICY-001-REV service [ SVC-A SVC-B ]
+'   set rulebase security rules POLICY-001-REV source-hip any
+'   set rulebase security rules POLICY-001-REV destination-hip any
+'   set rulebase security rules POLICY-001-REV action allow
+'   set rulebase security rules POLICY-001-REV log-start yes
+'   set rulebase security rules POLICY-001-REV log-setting threat-log-forwarding
 ' ※2026-12-22b修正（実Excelで「結果書き出し開始」1004再発を受けて全経路を保護）:
 '   - 全操作（シート作成・改名・End(xlUp)・結合判定・書式・書き込み・太字・表示切替）に
 '     エラーハンドリングを入れ、どの操作も例外を外へ出さない。
@@ -31,7 +49,7 @@
 ' 2. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
 ' 3. Alt+F8 → SetupPolicySystem を実行（入力シートとボタンができる）
 ' 4. 入力シートに1行1ポリシーで入れる（複数はカンマ区切り）
-' 5. 「ポリシー生成」ボタン → 結果シートに双方向（順方向15行＋逆方向-REV 15行）のsetコマンドが追記される
+' 5. 「ポリシー生成」ボタン → 結果シートに双方向（順方向15行＋空行1行＋逆方向-REV 15行）のsetコマンドが追記される
 ' ※Setupは再実行OK。既存データ・既存の見出しは上書きしない（空のセルにだけ書く）
 
 Public PolLastErr As String        ' 直近の失敗詳細（MsgBox表示用）
@@ -610,10 +628,25 @@ Function PolWritePolicyLines(res As Worksheet, o As Long, lines As Variant, _
     PolWritePolicyLines = wrote
 End Function
 
+Function PolSkipBlankLine(res As Worksheet, o As Long) As Long
+    ' 空行1行分の隙間を開ける（行を1つ飛ばすだけ。書き込みをしないので失敗しない）。
+    ' 飛ばした行が結合セル等でも、次の書き込み側がさらに飛ばすので隙間は最低1行保たれる。
+    On Error Resume Next
+    If o < 1 Then o = 1
+    If Not res Is Nothing Then
+        If o < res.Rows.Count Then o = o + 1
+    Else
+        o = o + 1
+    End If
+    Err.Clear
+    On Error GoTo 0
+    PolSkipBlankLine = o
+End Function
+
 Sub PolMake(multi As Boolean, both As Boolean)
     Dim stepName As String, ws As Worksheet, res As Worksheet, title As String
     Dim o As Long, lastR As Long, r As Long, cnt As Long, failCnt As Long
-    Dim act As String, lines As Variant, fellBack As Boolean
+    Dim act As String, lines As Variant, fellBack As Boolean, firstSet As Boolean
     On Error GoTo ErrH
     PolLastErr = ""
     PolResultSheetName = ""
@@ -648,10 +681,12 @@ Sub PolMake(multi As Boolean, both As Boolean)
     stepName = "ポリシー生成"
     lastR = PolLastRow(ws)
     fellBack = False
+    firstSet = True
     For r = 2 To lastR
         If PolText(ws.Cells(r, 1)) <> "" Then
             act = PolText(ws.Cells(r, 7))
             If act = "" Then act = "allow"
+            If both And Not firstSet Then o = PolSkipBlankLine(res, o)
             stepName = "結果書き出し（入力" & r & "行目 " & PolText(ws.Cells(r, 1)) & "）"
             lines = PolPolicyLines(PolText(ws.Cells(r, 1)), _
                         PolCellVal(ws, r, 2), PolCellVal(ws, r, 3), _
@@ -659,6 +694,7 @@ Sub PolMake(multi As Boolean, both As Boolean)
                         PolCellVal(ws, r, 6), act)
             If PolWritePolicyLines(res, o, lines, title, fellBack, failCnt) Then cnt = cnt + 1
             If both Then
+                o = PolSkipBlankLine(res, o)
                 stepName = "結果書き出し・逆方向（入力" & r & "行目 " & PolText(ws.Cells(r, 1)) & "-REV）"
                 lines = PolPolicyLines(PolText(ws.Cells(r, 1)) & "-REV", _
                             PolCellVal(ws, r, 3), PolCellVal(ws, r, 2), _
@@ -666,6 +702,7 @@ Sub PolMake(multi As Boolean, both As Boolean)
                             PolCellVal(ws, r, 6), act)
                 Call PolWritePolicyLines(res, o, lines, title, fellBack, failCnt)
             End If
+            firstSet = False
         End If
     Next r
     If cnt = 0 And failCnt = 0 Then
