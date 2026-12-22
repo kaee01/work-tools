@@ -1,4 +1,23 @@
-' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-22b・エラー1004再発対策）
+' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-22c・現場形式15行出力）
+' ※2026-12-22c修正: 生成出力を現場形式（1項目1行・計15行）に変更。順序は下の生成例どおり。
+'   双方向は順方向15行＋逆方向15行（名前-REV、from/to・source/destination入替、他は同じ）。
+'   複数値はカンマ区切りで入力すると [ A B ] 形式、単一値はブラケットなし。空欄は any。
+' 生成例（入力: POLICY-001 / ZONE-A / ZONE-B / SRC-A,SRC-B / DST-A / SVC-A,SVC-B / allow）:
+'   set rulebase security rules POLICY-001 profile-setting profiles virus antivirus-prof default
+'   set rulebase security rules POLICY-001 profile-setting profiles vulnerability threat-prof default
+'   set rulebase security rules POLICY-001 from ZONE-A
+'   set rulebase security rules POLICY-001 to ZONE-B
+'   set rulebase security rules POLICY-001 source [ SRC-A SRC-B ]
+'   set rulebase security rules POLICY-001 destination DST-A
+'   set rulebase security rules POLICY-001 source-user any
+'   set rulebase security rules POLICY-001 category any
+'   set rulebase security rules POLICY-001 application any
+'   set rulebase security rules POLICY-001 service [ SVC-A SVC-B ]
+'   set rulebase security rules POLICY-001 source-hip any
+'   set rulebase security rules POLICY-001 destination-hip any
+'   set rulebase security rules POLICY-001 action allow
+'   set rulebase security rules POLICY-001 log-start yes
+'   set rulebase security rules POLICY-001 log-setting threat-log-forwarding
 ' ※2026-12-22b修正（実Excelで「結果書き出し開始」1004再発を受けて全経路を保護）:
 '   - 全操作（シート作成・改名・End(xlUp)・結合判定・書式・書き込み・太字・表示切替）に
 '     エラーハンドリングを入れ、どの操作も例外を外へ出さない。
@@ -12,7 +31,7 @@
 ' 2. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
 ' 3. Alt+F8 → SetupPolicySystem を実行（入力シートとボタンができる）
 ' 4. 入力シートに1行1ポリシーで入れる（複数はカンマ区切り）
-' 5. 「ポリシー生成」ボタン → 結果シートに双方向（順方向＋逆方向-REV）のsetコマンドが追記される
+' 5. 「ポリシー生成」ボタン → 結果シートに双方向（順方向15行＋逆方向-REV 15行）のsetコマンドが追記される
 ' ※Setupは再実行OK。既存データ・既存の見出しは上書きしない（空のセルにだけ書く）
 
 Public PolLastErr As String        ' 直近の失敗詳細（MsgBox表示用）
@@ -446,7 +465,7 @@ Sub SetupPolicySystem()
     Next i
     stepName = "サンプル行"
     If PolLastRow(ws) < 2 Then
-        sample = Array("POLICY-001", "trust", "untrust", "SRC_HOST", "DST_HOST", "SVC_HTTPS", "allow")
+        sample = Array("POLICY-001", "ZONE-A", "ZONE-B", "SRC-A", "DST-A", "SVC-A", "allow")
         For i = 0 To UBound(sample)
             Set c = ws.Cells(2, i + 1)
             If PolCanWrite(c) Then
@@ -532,10 +551,69 @@ ErrH:
            "発生箇所: MakePolicySystemBoth" & vbCrLf & "詳細: " & PolLastErr
 End Sub
 
+Function PolPolicyLines(polName As String, fromV As Variant, toV As Variant, _
+                        srcV As Variant, dstV As Variant, svcV As Variant, _
+                        act As String) As Variant
+    ' 現場形式15行（1項目1行）を配列で返す。空欄は BracketList が any にする。
+    Dim pf As String
+    pf = "set rulebase security rules " & PolQuote(polName) & " "
+    PolPolicyLines = Array( _
+        pf & "profile-setting profiles virus antivirus-prof default", _
+        pf & "profile-setting profiles vulnerability threat-prof default", _
+        pf & "from " & BracketList(fromV), _
+        pf & "to " & BracketList(toV), _
+        pf & "source " & BracketList(srcV), _
+        pf & "destination " & BracketList(dstV), _
+        pf & "source-user any", _
+        pf & "category any", _
+        pf & "application any", _
+        pf & "service " & BracketList(svcV), _
+        pf & "source-hip any", _
+        pf & "destination-hip any", _
+        pf & "action " & LCase(act), _
+        pf & "log-start yes", _
+        pf & "log-setting threat-log-forwarding")
+End Function
+
+Function PolWritePolicyLines(res As Worksheet, o As Long, lines As Variant, _
+                             title As String, fellBack As Boolean, _
+                             failCnt As Long) As Boolean
+    ' 15行を順に書く。途中で書けなくなったら別シートへ1回だけ切り替えてその行から再試行。
+    ' res / o / fellBack / failCnt は呼び出し側と共有（ByRef）。1行でも書けたら True。
+    Dim k As Long, wrote As Boolean
+    On Error Resume Next
+    wrote = False
+    For k = 0 To UBound(lines)
+        If o < 1 Then o = 1
+        If res Is Nothing Then
+            o = 0
+        Else
+            o = PolWriteLine(res, o, CStr(lines(k)), False)
+        End If
+        If o = 0 And Not fellBack Then
+            fellBack = True
+            o = PolResultStart(title & "（続き）")
+            If o > 0 Then
+                Set res = PolSheet(PolResultSheetName, False)
+                If Not res Is Nothing Then o = PolWriteLine(res, o, CStr(lines(k)), False)
+            End If
+        End If
+        If o = 0 Then
+            failCnt = failCnt + 1
+            o = 1
+        Else
+            wrote = True
+        End If
+        Err.Clear
+    Next k
+    On Error GoTo 0
+    PolWritePolicyLines = wrote
+End Function
+
 Sub PolMake(multi As Boolean, both As Boolean)
     Dim stepName As String, ws As Worksheet, res As Worksheet, title As String
     Dim o As Long, lastR As Long, r As Long, cnt As Long, failCnt As Long
-    Dim act As String, line As String, rline As String, fellBack As Boolean
+    Dim act As String, lines As Variant, fellBack As Boolean
     On Error GoTo ErrH
     PolLastErr = ""
     PolResultSheetName = ""
@@ -574,45 +652,19 @@ Sub PolMake(multi As Boolean, both As Boolean)
         If PolText(ws.Cells(r, 1)) <> "" Then
             act = PolText(ws.Cells(r, 7))
             If act = "" Then act = "allow"
-            line = "set rulebase security rules " & PolQuote(PolText(ws.Cells(r, 1)))
-            If PolText(ws.Cells(r, 2)) <> "" Then line = line & " from " & BracketList(PolCellVal(ws, r, 2))
-            If PolText(ws.Cells(r, 3)) <> "" Then line = line & " to " & BracketList(PolCellVal(ws, r, 3))
-            line = line & " source " & BracketList(PolCellVal(ws, r, 4))
-            line = line & " destination " & BracketList(PolCellVal(ws, r, 5))
-            line = line & " service " & BracketList(PolCellVal(ws, r, 6))
-            line = line & " action " & LCase(act)
             stepName = "結果書き出し（入力" & r & "行目 " & PolText(ws.Cells(r, 1)) & "）"
-            o = PolWriteLine(res, o, line, False)
-            If o = 0 And Not fellBack Then
-                ' 途中で書けなくなったら別シートへ1回だけ切り替えて再試行
-                fellBack = True
-                o = PolResultStart(title & "（続き）")
-                If o > 0 Then
-                    Set res = PolSheet(PolResultSheetName, False)
-                    If Not res Is Nothing Then o = PolWriteLine(res, o, line, False)
-                End If
-            End If
-            If o = 0 Then
-                failCnt = failCnt + 1
-                o = 1
-            Else
-                cnt = cnt + 1
-            End If
+            lines = PolPolicyLines(PolText(ws.Cells(r, 1)), _
+                        PolCellVal(ws, r, 2), PolCellVal(ws, r, 3), _
+                        PolCellVal(ws, r, 4), PolCellVal(ws, r, 5), _
+                        PolCellVal(ws, r, 6), act)
+            If PolWritePolicyLines(res, o, lines, title, fellBack, failCnt) Then cnt = cnt + 1
             If both Then
-                rline = "set rulebase security rules " & PolQuote(PolText(ws.Cells(r, 1)) & "-REV")
-                If PolText(ws.Cells(r, 3)) <> "" Then rline = rline & " from " & BracketList(PolCellVal(ws, r, 3))
-                If PolText(ws.Cells(r, 2)) <> "" Then rline = rline & " to " & BracketList(PolCellVal(ws, r, 2))
-                rline = rline & " source " & BracketList(PolCellVal(ws, r, 5))
-                rline = rline & " destination " & BracketList(PolCellVal(ws, r, 4))
-                rline = rline & " service " & BracketList(PolCellVal(ws, r, 6))
-                rline = rline & " action " & LCase(act)
                 stepName = "結果書き出し・逆方向（入力" & r & "行目 " & PolText(ws.Cells(r, 1)) & "-REV）"
-                If o < 1 Then o = 1
-                o = PolWriteLine(res, o, rline, False)
-                If o = 0 Then
-                    failCnt = failCnt + 1
-                    o = 1
-                End If
+                lines = PolPolicyLines(PolText(ws.Cells(r, 1)) & "-REV", _
+                            PolCellVal(ws, r, 3), PolCellVal(ws, r, 2), _
+                            PolCellVal(ws, r, 5), PolCellVal(ws, r, 4), _
+                            PolCellVal(ws, r, 6), act)
+                Call PolWritePolicyLines(res, o, lines, title, fellBack, failCnt)
             End If
         End If
     Next r
