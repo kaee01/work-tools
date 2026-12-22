@@ -1,0 +1,89 @@
+' Palo Alto FW 3ゾーン構成図をPowerPointに描くVBA
+' 使い方: Alt+F11 → 挿入 → 標準モジュール → 貼り付け → F5（DrawPaloAlto3Zone実行）
+Sub DrawPaloAlto3Zone()
+    Dim sld As Slide
+    Set sld = ActivePresentation.Slides.Add(ActivePresentation.Slides.Count + 1, ppLayoutBlank)
+    sld.Background.Fill.ForeColor.RGB = RGB(238, 243, 249)
+
+    ' タイトル
+    AddBox sld, 0, 0, 960, 60, "このFWにあるゾーンは3つだけ", RGB(31, 58, 95), RGB(255, 255, 255), 28
+
+    ' 物理接続（灰色の線）
+    AddLine sld, 235, 260, 375, 260, RGB(90, 90, 90), 4
+    AddLine sld, 585, 260, 725, 260, RGB(90, 90, 90), 4
+    AddLine sld, 480, 330, 480, 405, RGB(90, 90, 90), 4
+    AddText sld, 255, 235, 120, 20, "ethernet1/1", 11, RGB(90, 90, 90)
+    AddText sld, 605, 235, 120, 20, "ethernet1/2", 11, RGB(90, 90, 90)
+    AddText sld, 490, 360, 120, 20, "ethernet1/3", 11, RGB(90, 90, 90)
+
+    ' ゾーンとFW
+    AddBox sld, 35, 190, 200, 140, "ZONE-A" & vbCrLf & "方面A・社内LAN", RGB(255, 255, 255), RGB(40, 40, 40), 18
+    AddBox sld, 725, 190, 200, 140, "ZONE-B" & vbCrLf & "方面B・サーバ", RGB(255, 255, 255), RGB(40, 40, 40), 18
+    AddBox sld, 380, 405, 200, 95, "ZONE-C" & vbCrLf & "方面C・外部", RGB(255, 255, 255), RGB(40, 40, 40), 18
+    AddBox sld, 375, 190, 210, 140, "Palo Alto FW" & vbCrLf & "PA-440", RGB(255, 248, 225), RGB(31, 58, 95), 20
+
+    ' 論理矢印（FWを跨ぐ大きい矢印）
+    AddArrow sld, 235, 222, 725, 222, RGB(46, 139, 87)
+    AddArrow sld, 725, 298, 235, 298, RGB(110, 110, 110)
+    AddArrow sld, 260, 330, 435, 405, RGB(200, 80, 80)
+    AddArrow sld, 525, 405, 725, 320, RGB(150, 90, 160)
+
+    ' 矢印ラベル
+    AddText sld, 380, 140, 200, 24, "ZONE-A → ZONE-B", 14, RGB(46, 139, 87)
+    AddText sld, 380, 335, 200, 24, "ZONE-B → ZONE-A", 14, RGB(110, 110, 110)
+    AddText sld, 180, 375, 200, 24, "ZONE-A → ZONE-C", 14, RGB(200, 80, 80)
+    AddText sld, 600, 375, 200, 24, "ZONE-C → ZONE-B", 14, RGB(150, 90, 160)
+
+    ' 凡例とポイント
+    AddText sld, 35, 510, 400, 24, "灰色＝物理接続　色矢印＝論理（ポリシーの向き）", 13, RGB(70, 70, 70)
+    AddBox sld, 560, 505, 365, 32, "ゾーンをまたぐ通信は必ずFWを通る", RGB(31, 58, 95), RGB(255, 255, 255), 14
+End Sub
+
+Private Sub AddBox(sld As Slide, x As Single, y As Single, w As Single, h As Single, _
+                   txt As String, fill As Long, fore As Long, sz As Single)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddShape(msoShapeRoundedRectangle, x, y, w, h)
+    shp.Fill.ForeColor.RGB = fill
+    shp.Line.ForeColor.RGB = RGB(31, 58, 95)
+    shp.Line.Weight = 2
+    With shp.TextFrame
+        .TextRange.Text = txt
+        .TextRange.Font.Size = sz
+        .TextRange.Font.Bold = msoTrue
+        .TextRange.Font.Color.RGB = fore
+        .TextRange.ParagraphFormat.Alignment = ppAlignCenter
+        .VerticalAnchor = msoAnchorMiddle
+        .WordWrap = msoTrue
+    End With
+End Sub
+
+Private Sub AddLine(sld As Slide, x1 As Single, y1 As Single, x2 As Single, y2 As Single, _
+                    col As Long, wt As Single)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddConnector(msoConnectorStraight, x1, y1, x2, y2)
+    shp.Line.ForeColor.RGB = col
+    shp.Line.Weight = wt
+End Sub
+
+Private Sub AddArrow(sld As Slide, x1 As Single, y1 As Single, x2 As Single, y2 As Single, col As Long)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddConnector(msoConnectorStraight, x1, y1, x2, y2)
+    shp.Line.ForeColor.RGB = col
+    shp.Line.Weight = 5
+    shp.Line.EndArrowheadStyle = msoArrowheadTriangle
+    shp.Line.EndArrowheadLength = msoArrowheadLong
+    shp.Line.EndArrowheadWidth = msoArrowheadWide
+End Sub
+
+Private Sub AddText(sld As Slide, x As Single, y As Single, w As Single, h As Single, _
+                    txt As String, sz As Single, col As Long)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, x, y, w, h)
+    With shp.TextFrame
+        .TextRange.Text = txt
+        .TextRange.Font.Size = sz
+        .TextRange.Font.Bold = msoTrue
+        .TextRange.Font.Color.RGB = col
+        .TextRange.ParagraphFormat.Alignment = ppAlignCenter
+    End With
+End Sub
