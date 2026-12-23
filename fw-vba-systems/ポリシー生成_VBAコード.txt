@@ -1,6 +1,8 @@
-' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-22f・現場形式11行出力・順逆の間に空行・ボタン2つ）
+' ポリシー生成システム VBA（PAN-OS）（修正版 2026-12-23g・現場形式15行出力・順逆の間に空行・ボタン2つ）
+' ※2026-12-23g修正: 出力を15行形式に戻した（source-user any / category any /
+'   source-hip any / destination-hip any / log-setting threat-log-forwarding を含む）。
 ' ※2026-12-22f修正: ボタンを2つに作り替え。旧「ポリシー生成」ボタンは削除し、
-'   「双方向で生成」（順11行＋空行＋逆11行）と「順方向のみ生成」（順11行のみ）の2つだけにする。
+'   「双方向で生成」（順15行＋空行＋逆15行）と「順方向のみ生成」（順15行のみ）の2つだけにする。
 '   Setup再実行時は既存ボタンを全削除してから2つ作り直すので、ボタンは増えない。
 ' ※2026-12-22e修正: ノイズ行を削除（source-user any / source-hip any / destination-hip any /
 '   log-setting）。出力は11行、ログは log-start yes のみ。
@@ -16,11 +18,15 @@
 '   set rulebase security rules POLICY-001 to ZONE-B
 '   set rulebase security rules POLICY-001 source [ SRC-A SRC-B ]
 '   set rulebase security rules POLICY-001 destination DST-A
+'   set rulebase security rules POLICY-001 source-user any
 '   set rulebase security rules POLICY-001 category any
 '   set rulebase security rules POLICY-001 application any
 '   set rulebase security rules POLICY-001 service [ SVC-A SVC-B ]
+'   set rulebase security rules POLICY-001 source-hip any
+'   set rulebase security rules POLICY-001 destination-hip any
 '   set rulebase security rules POLICY-001 action allow
 '   set rulebase security rules POLICY-001 log-start yes
+'   set rulebase security rules POLICY-001 log-setting threat-log-forwarding
 '
 '   set rulebase security rules POLICY-001-REV profile-setting profiles virus antivirus-prof default
 '   set rulebase security rules POLICY-001-REV profile-setting profiles vulnerability threat-prof default
@@ -28,11 +34,15 @@
 '   set rulebase security rules POLICY-001-REV to ZONE-A
 '   set rulebase security rules POLICY-001-REV source DST-A
 '   set rulebase security rules POLICY-001-REV destination [ SRC-A SRC-B ]
+'   set rulebase security rules POLICY-001-REV source-user any
 '   set rulebase security rules POLICY-001-REV category any
 '   set rulebase security rules POLICY-001-REV application any
 '   set rulebase security rules POLICY-001-REV service [ SVC-A SVC-B ]
+'   set rulebase security rules POLICY-001-REV source-hip any
+'   set rulebase security rules POLICY-001-REV destination-hip any
 '   set rulebase security rules POLICY-001-REV action allow
 '   set rulebase security rules POLICY-001-REV log-start yes
+'   set rulebase security rules POLICY-001-REV log-setting threat-log-forwarding
 ' ※2026-12-22b修正（実Excelで「結果書き出し開始」1004再発を受けて全経路を保護）:
 '   - 全操作（シート作成・改名・End(xlUp)・結合判定・書式・書き込み・太字・表示切替）に
 '     エラーハンドリングを入れ、どの操作も例外を外へ出さない。
@@ -47,8 +57,8 @@
 ' 3. Alt+F8 → SetupPolicySystem を実行（入力シートとボタン2つができる）
 ' 4. 入力シートに1行1ポリシーで入れる（複数はカンマ区切り）
 ' 5. ボタンは2つ。結果シートにsetコマンドが追記される
-'    ・「双方向で生成」ボタン → 順方向11行＋空行1行＋逆方向-REV 11行
-'    ・「順方向のみ生成」ボタン → 順方向11行のみ
+'    ・「双方向で生成」ボタン → 順方向15行＋空行1行＋逆方向-REV 15行
+'    ・「順方向のみ生成」ボタン → 順方向15行のみ
 ' ※Setupは再実行OK。既存データ・既存の見出しは上書きしない（空のセルにだけ書く）
 
 Public PolLastErr As String        ' 直近の失敗詳細（MsgBox表示用）
@@ -586,7 +596,7 @@ End Sub
 Function PolPolicyLines(polName As String, fromV As Variant, toV As Variant, _
                         srcV As Variant, dstV As Variant, svcV As Variant, _
                         act As String) As Variant
-    ' 現場形式11行（1項目1行）を配列で返す。空欄は BracketList が any にする。
+    ' 現場形式15行（1項目1行）を配列で返す。空欄は BracketList が any にする。
     Dim pf As String
     pf = "set rulebase security rules " & PolQuote(polName) & " "
     PolPolicyLines = Array( _
@@ -596,17 +606,21 @@ Function PolPolicyLines(polName As String, fromV As Variant, toV As Variant, _
         pf & "to " & BracketList(toV), _
         pf & "source " & BracketList(srcV), _
         pf & "destination " & BracketList(dstV), _
+        pf & "source-user any", _
         pf & "category any", _
         pf & "application any", _
         pf & "service " & BracketList(svcV), _
+        pf & "source-hip any", _
+        pf & "destination-hip any", _
         pf & "action " & LCase(act), _
-        pf & "log-start yes")
+        pf & "log-start yes", _
+        pf & "log-setting threat-log-forwarding")
 End Function
 
 Function PolWritePolicyLines(res As Worksheet, o As Long, lines As Variant, _
                              title As String, fellBack As Boolean, _
                              failCnt As Long) As Boolean
-    ' 11行を順に書く。途中で書けなくなったら別シートへ1回だけ切り替えてその行から再試行。
+    ' 15行を順に書く。途中で書けなくなったら別シートへ1回だけ切り替えてその行から再試行。
     ' res / o / fellBack / failCnt は呼び出し側と共有（ByRef）。1行でも書けたら True。
     Dim k As Long, wrote As Boolean
     On Error Resume Next
