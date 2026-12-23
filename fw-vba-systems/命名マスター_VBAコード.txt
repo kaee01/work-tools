@@ -1,0 +1,356 @@
+' 命名マスター VBA（Palo Alto FW オブジェクト名・ポリシー名生成）（第一版 2026-12-23・アドレスオブジェクト名のみ）
+' ※今回はアドレスオブジェクト名だけ。サービスオブジェクト名／アドレスグループ名（AG）／
+'   サービスグループ名／ポリシー名は、命名規則が確定したらシートとテンプレート行を追加する。
+' 使い方:
+' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
+' 2. Alt+F8 → SetupNamingMaster を実行（「命名マスター」「アドレスオブジェクト名」シートとボタンができる）
+' 3. 「アドレスオブジェクト名」シートに拠点番号とホスト名を入れる
+'    （最初はダミー値 拠点番号:001 / ホスト名:HOST-0123 が入っている）
+' 4. 「名称を生成」ボタンを押すと、生成結果に名称が1件だけ表示される（押すたび上書き）
+' 5. 命名規則を変えたい時は「命名マスター」シートのテンプレートを書き換える。
+'    例: {拠点番号}-{ホスト名下3桁}-A → 001-123-A
+'        A{拠点番号}_{ホスト名下3桁} → A001_123
+'    使える置換キー: {拠点番号} / {ホスト名} / {ホスト名下3桁}
+'    並び順・区切り文字・固定文字はテンプレートで自由に変更できる。
+' ※ホスト名の下3桁は自動取得。拠点番号・下3桁の先頭ゼロは保持する
+'   （入力セルは文字列書式にしてある。001 と打てば 001 のまま使われる）。
+' ※Setupは再実行OK。既存の入力値・テンプレートは消さない（空のセルにだけ初期値を書く）。
+'   ボタンは古いものを全削除して付け直すので増えない。
+' ※マクロ名の対応: SetupNamingMaster=準備、MakeAddressObjectName=名称を生成（ボタン）
+
+Public NmLastErr As String   ' 直近の失敗詳細（MsgBox表示用）
+
+Sub NmMsg(s As String)
+    MsgBox s
+End Sub
+
+Sub NmNoteErr(op As String, sheetName As String, errNum As Long, errDesc As String)
+    NmLastErr = "操作:" & op & " / シート:" & sheetName & _
+                " / エラー" & errNum & ": " & errDesc
+End Sub
+
+Function NmSheet(nm As String, createIt As Boolean) As Worksheet
+    ' 同名シートがあればそれを使う。無ければ作る。失敗しても例外は出さず Nothing を返す。
+    Dim ws As Worksheet, sh As Object, lastSh As Object
+    On Error Resume Next
+    Set ws = ThisWorkbook.Worksheets(nm)
+    If Err.Number = 0 And Not ws Is Nothing Then
+        Err.Clear
+        On Error GoTo 0
+        Set NmSheet = ws
+        Exit Function
+    End If
+    Err.Clear
+    Set ws = Nothing
+    If Not createIt Then
+        On Error GoTo 0
+        Set NmSheet = Nothing
+        Exit Function
+    End If
+    Set lastSh = ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count)
+    Set ws = ThisWorkbook.Worksheets.Add(After:=lastSh)
+    If Err.Number <> 0 Or ws Is Nothing Then
+        NmNoteErr "シート作成", nm, Err.Number, Err.Description
+        Err.Clear
+        On Error GoTo 0
+        Set NmSheet = Nothing
+        Exit Function
+    End If
+    ws.Name = nm
+    If Err.Number <> 0 Then
+        NmNoteErr "シート名設定", nm, Err.Number, Err.Description
+        Err.Clear
+    End If
+    On Error GoTo 0
+    Set NmSheet = ws
+End Function
+
+Function NmCellText(c As Range) As String
+    ' セルの値を文字列で返す。文字列ならそのまま（先頭ゼロ保持）、数値なら整数表記。
+    On Error Resume Next
+    If c Is Nothing Then
+        NmCellText = ""
+        Exit Function
+    End If
+    If IsError(c.Value) Then
+        NmCellText = ""
+    ElseIf IsEmpty(c.Value) Then
+        NmCellText = ""
+    ElseIf VarType(c.Value) = vbString Then
+        NmCellText = Trim(CStr(c.Value))
+    ElseIf IsNumeric(c.Value) Then
+        NmCellText = Format(c.Value, "0")
+    Else
+        NmCellText = Trim(CStr(c.Value))
+    End If
+    If Err.Number <> 0 Then
+        NmCellText = ""
+        Err.Clear
+    End If
+End Function
+
+Function NmWriteCell(ws As Worksheet, addr As String, txt As String, _
+                     onlyIfEmpty As Boolean, bold As Boolean) As Boolean
+    ' 文字列として安全に書く（=始まりでも数式にならないよう書式を先に文字列にする）。
+    ' 結合セルの中・保護シート等で書けない時は例外を出さず False を返す。
+    Dim c As Range
+    On Error Resume Next
+    Set c = ws.Range(addr)
+    If Err.Number <> 0 Or c Is Nothing Then
+        NmNoteErr "セル参照(" & addr & ")", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        NmWriteCell = False
+        Exit Function
+    End If
+    If onlyIfEmpty Then
+        If NmCellText(c) <> "" Then
+            NmWriteCell = True   ' 既存値を保持
+            Exit Function
+        End If
+    End If
+    ' 結合セルの左上以外には書けない（書くと1004）ので避ける
+    If c.MergeCells Then
+        If c.Address <> c.MergeArea.Cells(1, 1).Address Then
+            NmNoteErr "結合セル内への書き込み回避(" & addr & ")", ws.Name, 1004, "結合範囲の左上ではありません"
+            NmWriteCell = False
+            Exit Function
+        End If
+    End If
+    Err.Clear
+    If ws.ProtectContents And c.Locked Then
+        NmNoteErr "保護シートへの書き込み(" & addr & ")", ws.Name, 1004, "シートが保護されています"
+        NmWriteCell = False
+        Exit Function
+    End If
+    c.NumberFormat = "@"
+    Err.Clear
+    c.Value = txt
+    If Err.Number <> 0 Then
+        NmNoteErr "セル書き込み(" & addr & ")", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        NmWriteCell = False
+        Exit Function
+    End If
+    If bold Then
+        c.Font.Bold = True
+        Err.Clear
+    End If
+    NmWriteCell = True
+End Function
+
+Sub NmSetWidth(ws As Worksheet, col As String, w As Double)
+    On Error Resume Next
+    ws.Columns(col).ColumnWidth = w
+    Err.Clear
+End Sub
+
+Function NmTemplate(targetName As String) As String
+    ' 「命名マスター」シートのA列で生成対象を探し、B列のテンプレートを返す。
+    Dim ws As Worksheet, r As Long
+    On Error Resume Next
+    Set ws = NmSheet("命名マスター", False)
+    If ws Is Nothing Then
+        NmTemplate = ""
+        Exit Function
+    End If
+    For r = 1 To 100
+        If NmCellText(ws.Cells(r, 1)) = targetName Then
+            NmTemplate = NmCellText(ws.Cells(r, 2))
+            Exit Function
+        End If
+    Next r
+    NmTemplate = ""
+End Function
+
+Function NmLast3(hostName As String) As String
+    ' ホスト名の下3桁（末尾3文字）。先頭ゼロは文字列のまま保持する。
+    Dim s As String
+    s = Trim(hostName)
+    If Len(s) >= 3 Then
+        NmLast3 = Right(s, 3)
+    Else
+        NmLast3 = s
+    End If
+End Function
+
+Function NmBuildName(tmpl As String, siteNo As String, hostName As String) As String
+    Dim s As String
+    s = tmpl
+    s = Replace(s, "{ホスト名下3桁}", NmLast3(hostName))
+    s = Replace(s, "{拠点番号}", siteNo)
+    s = Replace(s, "{ホスト名}", hostName)
+    NmBuildName = s
+End Function
+
+Function NmGenerate(showMsg As Boolean) As Boolean
+    ' 入力シートの拠点番号・ホスト名から名称を1件生成し、生成結果セルに上書き表示する。
+    Dim ws As Worksheet, siteNo As String, hostName As String, tmpl As String
+    Dim resultName As String, ok As Boolean
+    On Error Resume Next
+    NmLastErr = ""
+    Set ws = NmSheet("アドレスオブジェクト名", False)
+    If ws Is Nothing Then
+        If showMsg Then NmMsg "「アドレスオブジェクト名」シートがありません。" & vbCrLf & _
+                              "Alt+F8 → SetupNamingMaster を先に実行してください。"
+        NmGenerate = False
+        Exit Function
+    End If
+    siteNo = NmCellText(ws.Range("B3"))
+    hostName = NmCellText(ws.Range("B4"))
+    If siteNo = "" Or hostName = "" Then
+        If showMsg Then NmMsg "拠点番号とホスト名を入れてください。" & vbCrLf & _
+                              "拠点番号は先頭ゼロ保持のため文字列で入れてください（例: 001）。"
+        NmGenerate = False
+        Exit Function
+    End If
+    tmpl = NmTemplate("アドレスオブジェクト名")
+    If tmpl = "" Then
+        If showMsg Then NmMsg "「命名マスター」シートにアドレスオブジェクト名のテンプレートがありません。" & vbCrLf & _
+                              "Alt+F8 → SetupNamingMaster を実行するか、テンプレート（例: {拠点番号}-{ホスト名下3桁}-A）を入れてください。"
+        NmGenerate = False
+        Exit Function
+    End If
+    resultName = NmBuildName(tmpl, siteNo, hostName)
+    ok = NmWriteCell(ws, "B5", NmLast3(hostName), False, False)
+    ok = NmWriteCell(ws, "B7", resultName, False, True)
+    If Not ok Then
+        If showMsg Then NmMsg "生成結果を書き込めませんでした。" & vbCrLf & _
+                              "発生箇所: " & NmLastErr & vbCrLf & _
+                              "シート保護や結合セルを確認してください。生成した名称: " & resultName
+        NmGenerate = False
+        Exit Function
+    End If
+    NmGenerate = True
+End Function
+
+Sub MakeAddressObjectName()
+    ' 「名称を生成」ボタン用
+    On Error GoTo ErrH
+    NmGenerate True
+    Exit Sub
+ErrH:
+    NmMsg "名称生成でエラーになりました。" & vbCrLf & _
+          "発生箇所: 名称生成 / エラー" & Err.Number & ": " & Err.Description
+End Sub
+
+Sub NmDeleteAllButtons(ws As Worksheet)
+    ' シート上の古いボタンを全削除する（削除できない環境では無限ループしない）
+    Dim guard As Long
+    On Error Resume Next
+    guard = 0
+    Do While ws.Buttons.Count > 0 And guard < 50
+        ws.Buttons(1).Delete
+        If Err.Number <> 0 Then
+            Err.Clear
+            Exit Do
+        End If
+        guard = guard + 1
+    Loop
+    Err.Clear
+End Sub
+
+Function NmAddButton(ws As Worksheet) As Boolean
+    Dim btn As Button, anchor As Range
+    On Error Resume Next
+    Set anchor = ws.Range("A9")
+    Set btn = ws.Buttons.Add(anchor.Left, anchor.Top, 180, 36)
+    If Err.Number <> 0 Or btn Is Nothing Then
+        NmNoteErr "ボタン作成（名称を生成）", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        NmAddButton = False
+        Exit Function
+    End If
+    btn.Caption = "名称を生成"
+    Err.Clear
+    btn.OnAction = "MakeAddressObjectName"
+    If Err.Number <> 0 Then
+        NmNoteErr "ボタン接続（名称を生成）", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        NmAddButton = False
+        Exit Function
+    End If
+    NmAddButton = True
+End Function
+
+Sub SetupNamingMaster()
+    Dim stepName As String, wsM As Worksheet, wsI As Worksheet, btnOk As Boolean
+    On Error GoTo ErrH
+    NmLastErr = ""
+
+    stepName = "命名マスターシート作成"
+    Set wsM = NmSheet("命名マスター", True)
+    If wsM Is Nothing Then
+        NmMsg "「命名マスター」シートを用意できませんでした。" & vbCrLf & _
+              "詳細: " & NmLastErr & vbCrLf & _
+              "ブックのシート構成が保護されていないか確認してください。既存データは変更していません。"
+        Exit Sub
+    End If
+    NmWriteCell wsM, "A1", "命名マスター（テンプレート管理）", True, True
+    NmWriteCell wsM, "A2", "テンプレートを書き換えると、生成結果に反映されます。並び順・区切り文字・固定文字は自由に変更できます。", True, False
+    NmWriteCell wsM, "A3", "生成対象", True, True
+    NmWriteCell wsM, "B3", "テンプレート", True, True
+    NmWriteCell wsM, "C3", "使える置換キー", True, True
+    NmWriteCell wsM, "D3", "生成例", True, True
+    NmWriteCell wsM, "A4", "アドレスオブジェクト名", True, False
+    NmWriteCell wsM, "B4", "{拠点番号}-{ホスト名下3桁}-A", True, False
+    NmWriteCell wsM, "C4", "{拠点番号} / {ホスト名} / {ホスト名下3桁}", True, False
+    NmWriteCell wsM, "D4", "001-123-A（拠点番号001・ホスト名HOST-0123の場合）", True, False
+    NmWriteCell wsM, "A6", "書き換え例:", True, True
+    NmWriteCell wsM, "A7", "A{拠点番号}_{ホスト名下3桁}  →  A001_123", True, False
+    NmWriteCell wsM, "A8", "{拠点番号}{ホスト名下3桁}A  →  001123A", True, False
+    NmWriteCell wsM, "A9", "※テンプレートの先頭に = は付けないでください（数式になります）。", True, False
+    NmSetWidth wsM, "A", 28
+    NmSetWidth wsM, "B", 36
+    NmSetWidth wsM, "C", 40
+    NmSetWidth wsM, "D", 48
+
+    stepName = "入力シート作成"
+    Set wsI = NmSheet("アドレスオブジェクト名", True)
+    If wsI Is Nothing Then
+        NmMsg "「アドレスオブジェクト名」シートを用意できませんでした。" & vbCrLf & _
+              "詳細: " & NmLastErr
+        Exit Sub
+    End If
+    NmWriteCell wsI, "A1", "アドレスオブジェクト名 生成", True, True
+    NmWriteCell wsI, "A2", "拠点番号とホスト名を入れて「名称を生成」ボタンを押してください。", True, False
+    NmWriteCell wsI, "A3", "拠点番号", True, True
+    NmWriteCell wsI, "B3", "001", True, False
+    NmWriteCell wsI, "C3", "← ダミー値。先頭ゼロ保持（文字列）", True, False
+    NmWriteCell wsI, "A4", "ホスト名", True, True
+    NmWriteCell wsI, "B4", "HOST-0123", True, False
+    NmWriteCell wsI, "C4", "← ダミー値", True, False
+    NmWriteCell wsI, "A5", "ホスト名下3桁（自動）", True, True
+    NmWriteCell wsI, "A7", "生成結果", True, True
+    NmWriteCell wsI, "C7", "← 1件だけ表示（押すたび上書き）", True, False
+    NmSetWidth wsI, "A", 24
+    NmSetWidth wsI, "B", 32
+    NmSetWidth wsI, "C", 40
+
+    stepName = "ボタン作成"
+    NmDeleteAllButtons wsI
+    btnOk = NmAddButton(wsI)
+
+    stepName = "初期生成"
+    If NmCellText(wsI.Range("B7")) = "" Then
+        NmGenerate False
+    End If
+
+    On Error Resume Next
+    wsI.Activate
+    Err.Clear
+    On Error GoTo ErrH
+
+    If btnOk Then
+        NmMsg "準備できました。" & vbCrLf & _
+              "「アドレスオブジェクト名」シートで拠点番号・ホスト名を入れて「名称を生成」を押してください。" & vbCrLf & _
+              "命名規則は「命名マスター」シートのテンプレートで変更できます。"
+    Else
+        NmMsg "シートは用意できましたが、ボタンを作れませんでした。" & vbCrLf & _
+              "詳細: " & NmLastErr & vbCrLf & _
+              "Alt+F8 → MakeAddressObjectName でも生成できます。"
+    End If
+    Exit Sub
+ErrH:
+    NmMsg "準備でエラーになりました。" & vbCrLf & _
+          "発生箇所: " & stepName & " / エラー" & Err.Number & ": " & Err.Description
+End Sub
