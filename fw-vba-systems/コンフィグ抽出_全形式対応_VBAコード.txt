@@ -1,0 +1,1309 @@
+' コンフィグ抽出 VBA【全形式対応: set形式／XML形式／show形式（階層形式）】（2026-12-25・ダミー値入り）
+' Palo Altoコンフィグから次の4種類を抜き出し、種類ごとに分けて一覧化する。
+'   アドレスオブジェクト / サービスオブジェクト / アドレスグループ / サービスグループ
+' 実コンフィグではIPアドレスがマスキングされている前提で、名前の一覧が主目的。
+' IP欄はマスク値のまま出す（値が無ければ空欄でも名前は出す）。
+' サービスオブジェクトはTCP/UDPとポート番号を抜き出す（マスキングされない想定）。
+' 使い方:
+' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
+' 2. Alt+F8 → SetupConfigExtract を実行
+'    （「入力」「出力」シートと「オブジェクトを抽出」ボタンができる。最初はダミー値入り）
+' 3. 「入力」シートのセルにコンフィグを貼る
+'    ・1つのセルに全部入っていてもよい（セル内の改行を1行ずつ読む）
+'    ・複数セルに分かれていてもよい（入力シート全体のセルを走査する）
+'    ・貼る場所はどこでもよい（A5から下が目安。タイトル等を上書きしても走査できる）
+'    ・形式は混ざっていてもよい（set／XML／showを全部読み、同じ名前は1件にまとめる）
+' 4. 「オブジェクトを抽出」ボタンを押すと「出力」シートに種類ごとの一覧が出る（押すたび上書き）
+' 対応形式:
+' ・set形式: set address 名前 ip-netmask 値 / set service 名前 protocol tcp port 番号 /
+'            set address-group 名前 static [ メンバー ] / set service-group 名前 members [ メンバー ]
+'            （vsys／shared／device-group／template の前置きにも対応）
+' ・XML形式: <address><entry name="名前"><ip-netmask>値</ip-netmask></entry></address> 等
+'            （address-group の static/member・dynamic/filter、service の protocol/tcp/port、
+'              service-group の members/member に対応。1行に固まっていてもよい）
+' ・show形式（階層形式）: address { 名前 { ip-netmask 値; } } 等の波括弧形式
+'            （service の protocol { tcp { port 番号; } }、グループの static [ ] / members [ ] に対応）
+' 処理の仕様:
+' ・アドレスオブジェクトの種類は ip-netmask / ip-range / fqdn / ip-wildcard-mask を拾う。
+'   description / tag の行や、IP値がマスクで消えた行でも、名前だけは拾う
+'   （先に名前だけ拾い、後から種類・値が来たら補う）
+' ・ポリシー（rulebase）の行は拾わない
+' ・同じ種類・同じ名前は1件にまとめる（重複削除。名前の大小文字は区別しない。
+'   グループのメンバーは合体させる）
+' ※Setupは再実行OK。既存の入力値・出力は消さない。
+'   ダミーは貼り付け欄が空の時だけ入る（コンフィグが貼ってあればダミーを足さない）。
+'   実コンフィグを貼る前に、ダミー行は消してください。
+'   ボタンは古いものを全削除して付け直すので増えない。
+' ※出力シートが保護されている時は「出力_2」〜「出力_9」に逃がして書き込む。
+' ※マクロ名の対応: SetupConfigExtract=準備、ExtractConfigObjects=オブジェクトを抽出（ボタン）
+
+Public CfLastErr As String   ' 直近の失敗詳細（MsgBox表示用）
+
+' 抽出結果の格納用（3形式のパーサから共通で使う）
+Private CfObjKind() As String, CfObjName() As String
+Private CfObjType() As String, CfObjValue() As String
+Private CfObjCap As Long, CfObjCnt As Long
+Private CfHashKey(0 To 65535) As String, CfHashIdx(0 To 65535) As Long
+Private CfHitSet As Long, CfHitXml As Long, CfHitShow As Long, CfDupCnt As Long
+Private CfOverflow As Boolean
+
+Sub CfMsg(s As String)
+    MsgBox s
+End Sub
+
+Sub CfNoteErr(op As String, sheetName As String, errNum As Long, errDesc As String)
+    CfLastErr = "操作:" & op & " / シート:" & sheetName & _
+                " / エラー" & errNum & ": " & errDesc
+End Sub
+
+Function CfSheet(nm As String, createIt As Boolean) As Worksheet
+    ' 同名シートがあればそれを使う。無ければ作る。失敗しても例外は出さず Nothing を返す。
+    Dim ws As Worksheet, lastSh As Object
+    On Error Resume Next
+    Set ws = ThisWorkbook.Worksheets(nm)
+    If Err.Number = 0 And Not ws Is Nothing Then
+        Err.Clear
+        On Error GoTo 0
+        Set CfSheet = ws
+        Exit Function
+    End If
+    Err.Clear
+    Set ws = Nothing
+    If Not createIt Then
+        On Error GoTo 0
+        Set CfSheet = Nothing
+        Exit Function
+    End If
+    Set lastSh = ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count)
+    Set ws = ThisWorkbook.Worksheets.Add(After:=lastSh)
+    If Err.Number <> 0 Or ws Is Nothing Then
+        CfNoteErr "シート作成", nm, Err.Number, Err.Description
+        Err.Clear
+        On Error GoTo 0
+        Set CfSheet = Nothing
+        Exit Function
+    End If
+    ws.Name = nm
+    If Err.Number <> 0 Then
+        CfNoteErr "シート名設定", nm, Err.Number, Err.Description
+        Err.Clear
+    End If
+    On Error GoTo 0
+    Set CfSheet = ws
+End Function
+
+Function CfCellText(c As Range) As String
+    ' セルの値を文字列で返す。文字列ならそのまま、数値なら整数表記。
+    On Error Resume Next
+    If c Is Nothing Then
+        CfCellText = ""
+        Exit Function
+    End If
+    If IsError(c.Value) Then
+        CfCellText = ""
+    ElseIf IsEmpty(c.Value) Then
+        CfCellText = ""
+    ElseIf VarType(c.Value) = vbString Then
+        CfCellText = Trim(CStr(c.Value))
+    ElseIf IsNumeric(c.Value) Then
+        CfCellText = Format(c.Value, "0")
+    Else
+        CfCellText = Trim(CStr(c.Value))
+    End If
+    If Err.Number <> 0 Then
+        CfCellText = ""
+        Err.Clear
+    End If
+End Function
+
+Function CfWriteCell(ws As Worksheet, addr As String, txt As String, _
+                     onlyIfEmpty As Boolean, bold As Boolean) As Boolean
+    ' 文字列として安全に書く（=始まりでも数式にならないよう書式を先に文字列にする）。
+    ' 結合セルの中・保護シート等で書けない時は例外を出さず False を返す（1004対策）。
+    Dim c As Range, mc As Variant
+    On Error Resume Next
+    Set c = ws.Range(addr)
+    If Err.Number <> 0 Or c Is Nothing Then
+        CfNoteErr "セル参照(" & addr & ")", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        CfWriteCell = False
+        Exit Function
+    End If
+    If onlyIfEmpty Then
+        If CfCellText(c) <> "" Then
+            CfWriteCell = True   ' 既存値を保持
+            Exit Function
+        End If
+    End If
+    ' 結合セルの左上以外には書けない（書くと1004）ので避ける
+    mc = c.MergeCells
+    Err.Clear
+    If Not IsNull(mc) Then
+        If CBool(mc) Then
+            If c.Address <> c.MergeArea.Cells(1, 1).Address Then
+                CfNoteErr "結合セル内への書き込み回避(" & addr & ")", ws.Name, 1004, "結合範囲の左上ではありません"
+                CfWriteCell = False
+                Exit Function
+            End If
+        End If
+    End If
+    Err.Clear
+    If ws.ProtectContents And c.Locked Then
+        CfNoteErr "保護シートへの書き込み(" & addr & ")", ws.Name, 1004, "シートが保護されています"
+        CfWriteCell = False
+        Exit Function
+    End If
+    c.NumberFormat = "@"
+    Err.Clear
+    c.Value = txt
+    If Err.Number <> 0 Then
+        CfNoteErr "セル書き込み(" & addr & ")", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        CfWriteCell = False
+        Exit Function
+    End If
+    If bold Then
+        c.Font.Bold = True
+        Err.Clear
+    End If
+    CfWriteCell = True
+End Function
+
+Function CfWriteRC(ws As Worksheet, r As Long, col As Long, txt As String, _
+                   onlyIfEmpty As Boolean, bold As Boolean) As Boolean
+    Dim addr As String
+    On Error Resume Next
+    addr = ws.Cells(r, col).Address(False, False)
+    If Err.Number <> 0 Or addr = "" Then
+        CfNoteErr "セル参照(行" & r & "列" & col & ")", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        CfWriteRC = False
+        Exit Function
+    End If
+    CfWriteRC = CfWriteCell(ws, addr, txt, onlyIfEmpty, bold)
+End Function
+
+Sub CfSetWidth(ws As Worksheet, col As String, w As Double)
+    On Error Resume Next
+    ws.Columns(col).ColumnWidth = w
+    Err.Clear
+End Sub
+
+' ---------- 共通: オブジェクト追加（重複削除・補完） ----------
+
+Function CfKindOfKeyword(kw As String) As String
+    ' コンフィグのキーワード → 種類名。対象外は空文字。
+    Select Case LCase(Trim(kw))
+        Case "address"
+            CfKindOfKeyword = "アドレスオブジェクト"
+        Case "service"
+            CfKindOfKeyword = "サービスオブジェクト"
+        Case "address-group"
+            CfKindOfKeyword = "アドレスグループ"
+        Case "service-group"
+            CfKindOfKeyword = "サービスグループ"
+        Case Else
+            CfKindOfKeyword = ""
+    End Select
+End Function
+
+Function CfIsAddrType(s As String) As Boolean
+    Select Case LCase(Trim(s))
+        Case "ip-netmask", "ip-range", "fqdn", "ip-wildcard-mask"
+            CfIsAddrType = True
+        Case Else
+            CfIsAddrType = False
+    End Select
+End Function
+
+Function CfListHas(list As String, item As String) As Boolean
+    Dim parts As Variant, i As Long
+    CfListHas = False
+    If Trim(list) = "" Then Exit Function
+    parts = Split(list, ",")
+    For i = LBound(parts) To UBound(parts)
+        If LCase(Trim(CStr(parts(i)))) = LCase(Trim(item)) Then
+            CfListHas = True
+            Exit Function
+        End If
+    Next i
+End Function
+
+Function CfAppendList(list As String, item As String) As String
+    ' メンバー一覧（カンマ区切り）に重複なく足す
+    If Trim(item) = "" Then
+        CfAppendList = list
+    ElseIf Trim(list) = "" Then
+        CfAppendList = Trim(item)
+    ElseIf CfListHas(list, item) Then
+        CfAppendList = list
+    Else
+        CfAppendList = list & ", " & Trim(item)
+    End If
+End Function
+
+Function CfMergeList(existing As String, newList As String) As String
+    Dim parts As Variant, i As Long, result As String
+    result = existing
+    If Trim(newList) = "" Then
+        CfMergeList = result
+        Exit Function
+    End If
+    parts = Split(newList, ",")
+    For i = LBound(parts) To UBound(parts)
+        result = CfAppendList(result, Trim(CStr(parts(i))))
+    Next i
+    CfMergeList = result
+End Function
+
+Function CfHashOf(key As String) As Long
+    ' 種類＋名前 → 番号の対応表用ハッシュ（0〜65535）
+    Dim i As Long, h As Long
+    h = 0
+    For i = 1 To Len(key)
+        h = (h * 31 + (Asc(Mid(key, i, 1)) And 65535)) Mod 65536
+    Next i
+    CfHashOf = h
+End Function
+
+Sub CfAddObject(kind As String, objName As String, objType As String, _
+                objValue As String, fmt As String)
+    ' 1件追加する。同じ種類・同じ名前は1件にまとめ、種類・値を補う。
+    Dim key As String, h As Long, probe As Long, foundIdx As Long
+    objName = Trim(objName)
+    If kind = "" Or objName = "" Then Exit Sub
+    If objName = "[" Or objName = "]" Or objName = "{" Or objName = "}" Then Exit Sub
+    Select Case fmt
+        Case "set"
+            CfHitSet = CfHitSet + 1
+        Case "XML"
+            CfHitXml = CfHitXml + 1
+        Case "show"
+            CfHitShow = CfHitShow + 1
+    End Select
+    key = kind & "|" & LCase(objName)
+    h = CfHashOf(key)
+    foundIdx = 0
+    For probe = 0 To 65535
+        If CfHashKey(h) = "" Then Exit For
+        If CfHashKey(h) = key Then
+            foundIdx = CfHashIdx(h)
+            Exit For
+        End If
+        h = (h + 1) Mod 65536
+    Next probe
+    If foundIdx > 0 Then
+        CfDupCnt = CfDupCnt + 1
+        If CfObjType(foundIdx) = "" And objType <> "" Then
+            CfObjType(foundIdx) = objType
+        End If
+        If (kind = "アドレスグループ" Or kind = "サービスグループ") _
+           And CfObjType(foundIdx) <> "dynamic" And objType <> "dynamic" Then
+            ' グループのメンバーは合体させる
+            CfObjValue(foundIdx) = CfMergeList(CfObjValue(foundIdx), objValue)
+        ElseIf CfObjValue(foundIdx) = "" And objValue <> "" Then
+            CfObjValue(foundIdx) = objValue
+        ElseIf InStr(CfObjValue(foundIdx), "*") > 0 And objValue <> "" _
+               And InStr(objValue, "*") = 0 Then
+            ' マスク値より実値を優先する
+            CfObjValue(foundIdx) = objValue
+        End If
+        Exit Sub
+    End If
+    If CfObjCnt >= 50000 Then
+        CfOverflow = True
+        Exit Sub
+    End If
+    CfObjCnt = CfObjCnt + 1
+    If CfObjCnt > CfObjCap Then
+        CfObjCap = CfObjCap * 2
+        ReDim Preserve CfObjKind(1 To CfObjCap)
+        ReDim Preserve CfObjName(1 To CfObjCap)
+        ReDim Preserve CfObjType(1 To CfObjCap)
+        ReDim Preserve CfObjValue(1 To CfObjCap)
+    End If
+    CfObjKind(CfObjCnt) = kind
+    CfObjName(CfObjCnt) = objName
+    CfObjType(CfObjCnt) = objType
+    CfObjValue(CfObjCnt) = objValue
+    CfHashKey(h) = key
+    CfHashIdx(h) = CfObjCnt
+End Sub
+
+' ---------- 共通: トークン分割 ----------
+
+Function CfTokenize(line As String, tokens() As String) As Long
+    ' 1行を空白区切りで分ける。"..." の中は1つの値として扱い、
+    ' [ ] { } ; は別トークンにする（set形式・show形式の両方で使う）。
+    Dim i As Long, ch As String, cur As String, hasCur As Boolean
+    Dim inQuote As Boolean, cnt As Long, maxTok As Long
+    On Error Resume Next
+    maxTok = UBound(tokens)
+    If Err.Number <> 0 Then
+        Err.Clear
+        CfTokenize = 0
+        Exit Function
+    End If
+    cnt = 0
+    cur = ""
+    hasCur = False
+    inQuote = False
+    For i = 1 To Len(line)
+        ch = Mid(line, i, 1)
+        If inQuote Then
+            If ch = """" Then
+                inQuote = False
+            Else
+                cur = cur & ch
+                hasCur = True
+            End If
+        ElseIf ch = """" Then
+            inQuote = True
+            hasCur = True
+        ElseIf ch = " " Or ch = vbTab Then
+            If hasCur Then
+                If cnt < maxTok Then
+                    cnt = cnt + 1
+                    tokens(cnt) = cur
+                End If
+                cur = ""
+                hasCur = False
+            End If
+        ElseIf ch = "[" Or ch = "]" Or ch = "{" Or ch = "}" Or ch = ";" Then
+            If hasCur Then
+                If cnt < maxTok Then
+                    cnt = cnt + 1
+                    tokens(cnt) = cur
+                End If
+                cur = ""
+                hasCur = False
+            End If
+            If cnt < maxTok Then
+                cnt = cnt + 1
+                tokens(cnt) = ch
+            End If
+        Else
+            cur = cur & ch
+            hasCur = True
+        End If
+    Next i
+    If hasCur Then
+        If cnt < maxTok Then
+            cnt = cnt + 1
+            tokens(cnt) = cur
+        End If
+    End If
+    CfTokenize = cnt
+End Function
+
+Function CfCollectMembers(tokens() As String, cnt As Long, startIdx As Long) As String
+    ' [ A B C ] の中身をカンマ区切りで返す（] で止まる。括弧が無ければ末尾まで）
+    Dim i As Long, result As String
+    result = ""
+    For i = startIdx To cnt
+        If tokens(i) = "]" Then Exit For
+        If tokens(i) <> "[" Then
+            result = CfAppendList(result, tokens(i))
+        End If
+    Next i
+    CfCollectMembers = result
+End Function
+
+' ---------- set形式 ----------
+
+Function CfSetPrefixOk(tokens() As String, kwIdx As Long) As Boolean
+    ' キーワードの前が定義の前置き（vsys／shared／device-group／template等）だけか確認する。
+    ' ポリシー行（rulebase ... service 名前 等）を拾わないための判定。
+    Dim pos As Long, t As String
+    pos = 2
+    Do While pos < kwIdx
+        t = LCase(tokens(pos))
+        If t = "shared" Or t = "config" Or t = "panorama" Then
+            pos = pos + 1
+        ElseIf t = "vsys" Or t = "device-group" Or t = "template" Or t = "template-stack" Then
+            pos = pos + 2   ' 次の名前も飛ばす
+        Else
+            CfSetPrefixOk = False
+            Exit Function
+        End If
+    Loop
+    CfSetPrefixOk = (pos = kwIdx)
+End Function
+
+Sub CfParseSetLines(lines() As String, lineCnt As Long)
+    Dim tokens(1 To 4096) As String, cnt As Long, li As Long, i As Long, j As Long
+    Dim kind As String, objName As String, objType As String, objValue As String
+    Dim proto As String, port As String, srcPort As String
+    For li = 1 To lineCnt
+        cnt = CfTokenize(lines(li), tokens)
+        If cnt >= 3 Then
+            If LCase(tokens(1)) = "set" Then
+                For i = 2 To cnt - 1
+                    kind = CfKindOfKeyword(tokens(i))
+                    If kind <> "" And CfSetPrefixOk(tokens, i) Then
+                        objName = tokens(i + 1)
+                        objType = ""
+                        objValue = ""
+                        If objName <> "[" And objName <> "]" _
+                           And Not CfIsAddrType(objName) Then
+                            If kind = "アドレスオブジェクト" Then
+                                If i + 2 <= cnt Then
+                                    If CfIsAddrType(tokens(i + 2)) Then
+                                        objType = LCase(tokens(i + 2))
+                                        If i + 3 <= cnt Then objValue = tokens(i + 3)
+                                    End If
+                                End If
+                            ElseIf kind = "アドレスグループ" Then
+                                If i + 2 <= cnt Then
+                                    If LCase(tokens(i + 2)) = "static" Then
+                                        objType = "static"
+                                        objValue = CfCollectMembers(tokens, cnt, i + 3)
+                                    ElseIf LCase(tokens(i + 2)) = "dynamic" Then
+                                        objType = "dynamic"
+                                        If i + 3 <= cnt Then
+                                            If LCase(tokens(i + 3)) = "filter" Then
+                                                If i + 4 <= cnt Then objValue = tokens(i + 4)
+                                            Else
+                                                objValue = tokens(i + 3)
+                                            End If
+                                        End If
+                                    End If
+                                End If
+                            ElseIf kind = "サービスオブジェクト" Then
+                                proto = ""
+                                port = ""
+                                srcPort = ""
+                                For j = i + 2 To cnt
+                                    If LCase(tokens(j)) = "protocol" And j + 1 <= cnt Then
+                                        If LCase(tokens(j + 1)) = "tcp" _
+                                           Or LCase(tokens(j + 1)) = "udp" Then
+                                            proto = LCase(tokens(j + 1))
+                                        End If
+                                    ElseIf LCase(tokens(j)) = "port" And j + 1 <= cnt Then
+                                        port = tokens(j + 1)
+                                    ElseIf LCase(tokens(j)) = "source-port" And j + 1 <= cnt Then
+                                        srcPort = tokens(j + 1)
+                                    End If
+                                Next j
+                                objType = proto
+                                objValue = port
+                                If srcPort <> "" Then
+                                    If objValue <> "" Then objValue = objValue & " / "
+                                    objValue = objValue & "source-port " & srcPort
+                                End If
+                            ElseIf kind = "サービスグループ" Then
+                                If i + 2 <= cnt Then
+                                    If LCase(tokens(i + 2)) = "members" Then
+                                        objType = "members"
+                                        objValue = CfCollectMembers(tokens, cnt, i + 3)
+                                    End If
+                                End If
+                            End If
+                            CfAddObject kind, objName, objType, objValue, "set"
+                        End If
+                        Exit For
+                    End If
+                Next i
+            End If
+        End If
+    Next li
+End Sub
+
+' ---------- XML形式 ----------
+
+Function CfXmlDecode(s As String) As String
+    Dim t As String
+    t = Trim(s)
+    t = Replace(t, "&quot;", """")
+    t = Replace(t, "&apos;", "'")
+    t = Replace(t, "&lt;", "<")
+    t = Replace(t, "&gt;", ">")
+    t = Replace(t, "&amp;", "&")
+    CfXmlDecode = t
+End Function
+
+Function CfXmlTagName(tagContent As String) As String
+    ' タグの中身から要素名を取り出す（名前空間の接頭辞は落とす）
+    Dim i As Long, ch As String, nm As String, colonPos As Long
+    nm = ""
+    For i = 1 To Len(tagContent)
+        ch = Mid(tagContent, i, 1)
+        If ch = " " Or ch = vbTab Or ch = "/" Or ch = vbCr Or ch = vbLf Then Exit For
+        nm = nm & ch
+    Next i
+    colonPos = InStr(nm, ":")
+    If colonPos > 0 Then nm = Mid(nm, colonPos + 1)
+    CfXmlTagName = LCase(nm)
+End Function
+
+Function CfXmlNameAttr(tagContent As String) As String
+    ' entryタグの name="..." を取り出す
+    Dim p As Long, q As String, e As Long
+    CfXmlNameAttr = ""
+    p = InStr(tagContent, " name=")
+    If p = 0 Then Exit Function
+    p = p + 6
+    If p > Len(tagContent) Then Exit Function
+    q = Mid(tagContent, p, 1)
+    If q <> """" And q <> "'" Then Exit Function
+    e = InStr(p + 1, tagContent, q)
+    If e = 0 Then Exit Function
+    CfXmlNameAttr = CfXmlDecode(Mid(tagContent, p + 1, e - p - 1))
+End Function
+
+Sub CfXmlText(kind As String, element As String, parent As String, txt As String, _
+              ByRef objType As String, ByRef objValue As String, ByRef srcPort As String)
+    ' entryの中のテキスト（要素の値）を種類に応じて拾う
+    Dim t As String
+    t = CfXmlDecode(txt)
+    If t = "" Then Exit Sub
+    If kind = "アドレスオブジェクト" Then
+        If CfIsAddrType(element) Then
+            objType = element
+            objValue = t
+        End If
+    ElseIf kind = "アドレスグループ" Then
+        If element = "member" And parent = "static" Then
+            objType = "static"
+            objValue = CfAppendList(objValue, t)
+        ElseIf element = "filter" And parent = "dynamic" Then
+            objType = "dynamic"
+            objValue = t
+        End If
+    ElseIf kind = "サービスオブジェクト" Then
+        If element = "port" And (parent = "tcp" Or parent = "udp") Then
+            objType = parent
+            objValue = t
+        ElseIf element = "source-port" Then
+            srcPort = t
+        End If
+    ElseIf kind = "サービスグループ" Then
+        If element = "member" And parent = "members" Then
+            objType = "members"
+            objValue = CfAppendList(objValue, t)
+        End If
+    End If
+End Sub
+
+Sub CfParseXmlLines(lines() As String, lineCnt As Long)
+    Dim fullText As String, pos As Long, lt As Long, gt As Long
+    Dim tagContent As String, tagName As String, textSeg As String
+    Dim stack(1 To 512) As String, depth As Long
+    Dim containerKind As String, containerDepth As Long
+    Dim inEntry As Boolean, entryDepth As Long
+    Dim curKind As String, curName As String, curType As String
+    Dim curValue As String, curSrcPort As String, finalValue As String
+    If lineCnt <= 0 Then Exit Sub
+    fullText = Join(lines, vbLf)
+    If InStr(fullText, "<") = 0 Then Exit Sub
+    depth = 0
+    containerKind = ""
+    containerDepth = 0
+    inEntry = False
+    entryDepth = 0
+    pos = 1
+    Do While pos <= Len(fullText)
+        lt = InStr(pos, fullText, "<")
+        If lt = 0 Then Exit Do
+        ' タグの前のテキストは、今開いている要素の値
+        If inEntry And depth >= 1 Then
+            textSeg = Mid(fullText, pos, lt - pos)
+            If depth >= 2 Then
+                CfXmlText curKind, stack(depth), stack(depth - 1), textSeg, _
+                          curType, curValue, curSrcPort
+            Else
+                CfXmlText curKind, stack(depth), "", textSeg, _
+                          curType, curValue, curSrcPort
+            End If
+        End If
+        gt = InStr(lt, fullText, ">")
+        If gt = 0 Then Exit Do
+        tagContent = Trim(Mid(fullText, lt + 1, gt - lt - 1))
+        pos = gt + 1
+        If tagContent = "" Then
+            ' 空タグは無視
+        ElseIf Left(tagContent, 1) = "?" Or Left(tagContent, 1) = "!" Then
+            ' XML宣言・コメント・DOCTYPEは無視
+        ElseIf Left(tagContent, 1) = "/" Then
+            tagName = CfXmlTagName(Mid(tagContent, 2))
+            If inEntry And tagName = "entry" And depth = entryDepth Then
+                finalValue = curValue
+                If curSrcPort <> "" Then
+                    If finalValue <> "" Then finalValue = finalValue & " / "
+                    finalValue = finalValue & "source-port " & curSrcPort
+                End If
+                CfAddObject curKind, curName, curType, finalValue, "XML"
+                inEntry = False
+                curKind = ""
+                curName = ""
+            End If
+            If containerKind <> "" And depth = containerDepth _
+               And CfKindOfKeyword(tagName) <> "" Then
+                containerKind = ""
+                containerDepth = 0
+            End If
+            ' スタックを対応する要素まで戻す
+            Do While depth > 0 And stack(depth) <> tagName
+                depth = depth - 1
+            Loop
+            If depth > 0 Then depth = depth - 1
+        ElseIf Right(tagContent, 1) = "/" Then
+            tagName = CfXmlTagName(tagContent)
+            If tagName = "entry" And containerKind <> "" And depth = containerDepth Then
+                CfAddObject containerKind, CfXmlNameAttr(tagContent), "", "", "XML"
+            End If
+        Else
+            tagName = CfXmlTagName(tagContent)
+            If depth < 512 Then
+                depth = depth + 1
+                stack(depth) = tagName
+            End If
+            If Not inEntry And containerKind = "" _
+               And CfKindOfKeyword(tagName) <> "" Then
+                containerKind = CfKindOfKeyword(tagName)
+                containerDepth = depth
+            ElseIf tagName = "entry" And containerKind <> "" And Not inEntry _
+                   And depth = containerDepth + 1 Then
+                inEntry = True
+                entryDepth = depth
+                curKind = containerKind
+                curName = CfXmlNameAttr(tagContent)
+                curType = ""
+                curValue = ""
+                curSrcPort = ""
+            End If
+        End If
+    Loop
+End Sub
+
+' ---------- show形式（階層形式） ----------
+
+Sub CfShowStmt(stmt() As String, stmtCnt As Long, stackLabel() As String, _
+               depth As Long, curKind As String, _
+               ByRef curType As String, ByRef curValue As String)
+    ' オブジェクトの中の1文（ip-netmask 値; / port 番号; / static [ ]; 等）を拾う
+    Dim first As String, i As Long, members As String, joined As String
+    If stmtCnt <= 0 Or curKind = "" Then Exit Sub
+    first = LCase(stmt(1))
+    If CfIsAddrType(first) And stmtCnt >= 2 Then
+        curType = first
+        curValue = stmt(2)
+    ElseIf (first = "static" Or first = "members") And stmtCnt >= 2 Then
+        curType = first
+        members = CfCollectMembers(stmt, stmtCnt, 2)
+        curValue = CfMergeList(curValue, members)
+    ElseIf first = "member" And stmtCnt >= 2 Then
+        If curKind = "アドレスグループ" And curType = "" Then curType = "static"
+        If curKind = "サービスグループ" And curType = "" Then curType = "members"
+        curValue = CfAppendList(curValue, stmt(2))
+    ElseIf first = "filter" And stmtCnt >= 2 Then
+        curType = "dynamic"
+        joined = stmt(2)
+        For i = 3 To stmtCnt
+            joined = joined & " " & stmt(i)
+        Next i
+        curValue = joined
+    ElseIf first = "dynamic" And stmtCnt >= 3 Then
+        If LCase(stmt(2)) = "filter" Then
+            curType = "dynamic"
+            joined = stmt(3)
+            For i = 4 To stmtCnt
+                joined = joined & " " & stmt(i)
+            Next i
+            curValue = joined
+        End If
+    ElseIf first = "port" And stmtCnt >= 2 Then
+        ' プロトコルは親の tcp / udp の枠から拾う
+        For i = depth To 1 Step -1
+            If LCase(stackLabel(i)) = "tcp" Or LCase(stackLabel(i)) = "udp" Then
+                curType = LCase(stackLabel(i))
+                Exit For
+            End If
+        Next i
+        If InStr(curValue, "source-port") > 0 And InStr(curValue, " / ") > 0 Then
+            curValue = stmt(2) & Mid(curValue, InStr(curValue, " / "))
+        Else
+            curValue = stmt(2)
+        End If
+    ElseIf first = "source-port" And stmtCnt >= 2 Then
+        If curValue <> "" Then curValue = curValue & " / "
+        curValue = curValue & "source-port " & stmt(2)
+    ElseIf first = "protocol" And stmtCnt >= 2 Then
+        If LCase(stmt(2)) = "tcp" Or LCase(stmt(2)) = "udp" Then
+            curType = LCase(stmt(2))
+        End If
+    ElseIf first = "tcp" Or first = "udp" Then
+        curType = first
+    End If
+End Sub
+
+Sub CfParseShowLines(lines() As String, lineCnt As Long)
+    Dim tokens(1 To 4096) As String, cnt As Long, li As Long, ti As Long
+    Dim stmt(1 To 4096) As String, stmtCnt As Long
+    Dim stackLabel(1 To 512) As String, stackRole(1 To 512) As String
+    Dim stackContKind(1 To 512) As String, depth As Long
+    Dim line As String, tok As String, label As String, qualifier As String
+    Dim parentRole As String, parentContKind As String
+    Dim role As String, frameContKind As String
+    Dim curActive As Boolean, curDepth As Long
+    Dim curKind As String, curName As String, curType As String, curValue As String
+    depth = 0
+    stmtCnt = 0
+    curActive = False
+    curDepth = 0
+    curKind = ""
+    curName = ""
+    For li = 1 To lineCnt
+        line = Trim(lines(li))
+        ' set形式・XML形式・コメントの行はshow形式の文に混ぜない
+        If LCase(Left(line, 4)) = "set " Or Left(line, 1) = "<" _
+           Or Left(line, 1) = "#" Or Left(line, 2) = "//" Then
+            stmtCnt = 0
+        Else
+            cnt = CfTokenize(line, tokens)
+            For ti = 1 To cnt
+                tok = tokens(ti)
+                If tok = "{" Then
+                    label = ""
+                    qualifier = ""
+                    If stmtCnt >= 1 Then label = stmt(stmtCnt)
+                    If stmtCnt >= 2 Then qualifier = stmt(stmtCnt - 1)
+                    parentRole = ""
+                    parentContKind = ""
+                    If depth >= 1 Then
+                        parentRole = stackRole(depth)
+                        parentContKind = stackContKind(depth)
+                    End If
+                    role = "other"
+                    frameContKind = ""
+                    If parentRole = "container" And label <> "" Then
+                        role = "object"
+                        curKind = parentContKind
+                        curName = label
+                        curType = ""
+                        curValue = ""
+                        curActive = True
+                        curDepth = depth + 1
+                    ElseIf CfKindOfKeyword(label) <> "" And Not curActive Then
+                        role = "container"
+                        frameContKind = CfKindOfKeyword(label)
+                    ElseIf CfKindOfKeyword(qualifier) <> "" And Not curActive _
+                           And label <> "" Then
+                        role = "object"
+                        curKind = CfKindOfKeyword(qualifier)
+                        curName = label
+                        curType = ""
+                        curValue = ""
+                        curActive = True
+                        curDepth = depth + 1
+                    End If
+                    If depth < 512 Then
+                        depth = depth + 1
+                        stackLabel(depth) = label
+                        stackRole(depth) = role
+                        stackContKind(depth) = frameContKind
+                    End If
+                    ' オブジェクトの中の枠（dynamic／static／tcp等）で種類を補う
+                    If curActive And depth > curDepth Then
+                        If LCase(label) = "dynamic" And curKind = "アドレスグループ" Then
+                            curType = "dynamic"
+                        ElseIf LCase(label) = "static" And curKind = "アドレスグループ" Then
+                            curType = "static"
+                        ElseIf LCase(label) = "members" And curKind = "サービスグループ" Then
+                            curType = "members"
+                        ElseIf (LCase(label) = "tcp" Or LCase(label) = "udp") _
+                               And curKind = "サービスオブジェクト" Then
+                            curType = LCase(label)
+                        End If
+                    End If
+                    stmtCnt = 0
+                ElseIf tok = ";" Then
+                    If curActive Then
+                        CfShowStmt stmt, stmtCnt, stackLabel, depth, curKind, curType, curValue
+                    End If
+                    stmtCnt = 0
+                ElseIf tok = "}" Then
+                    If curActive Then
+                        CfShowStmt stmt, stmtCnt, stackLabel, depth, curKind, curType, curValue
+                    End If
+                    stmtCnt = 0
+                    If depth >= 1 Then
+                        If stackRole(depth) = "object" And curActive _
+                           And depth = curDepth Then
+                            CfAddObject curKind, curName, curType, curValue, "show"
+                            curActive = False
+                            curKind = ""
+                            curName = ""
+                        End If
+                        depth = depth - 1
+                    End If
+                Else
+                    If stmtCnt < 4096 Then
+                        stmtCnt = stmtCnt + 1
+                        stmt(stmtCnt) = tok
+                    End If
+                End If
+            Next ti
+        End If
+    Next li
+End Sub
+
+' ---------- 出力 ----------
+
+Function CfPrepareOutputSheet() As Worksheet
+    ' 「出力」シートを用意して中身を消す。保護等で書けなければ「出力_2」〜「出力_9」に逃がす。
+    Dim n As Long, nm As String, ws As Worksheet
+    On Error Resume Next
+    For n = 1 To 9
+        If n = 1 Then
+            nm = "出力"
+        Else
+            nm = "出力_" & n
+        End If
+        Set ws = CfSheet(nm, True)
+        If ws Is Nothing Then
+            ' 次の候補へ
+        ElseIf ws.ProtectContents Then
+            CfNoteErr "出力シート保護", nm, 1004, "シートが保護されています"
+            Err.Clear
+        Else
+            ' 前回の出力（結合セル含む）を消す。出力シートは押すたび上書きが仕様。
+            ws.Cells.UnMerge
+            Err.Clear
+            ws.UsedRange.ClearContents
+            If Err.Number = 0 Then
+                On Error GoTo 0
+                Set CfPrepareOutputSheet = ws
+                Exit Function
+            End If
+            CfNoteErr "出力クリア", nm, Err.Number, Err.Description
+            Err.Clear
+        End If
+    Next n
+    On Error GoTo 0
+    Set CfPrepareOutputSheet = Nothing
+End Function
+
+Function CfCountOfKind(kind As String) As Long
+    Dim i As Long, c As Long
+    c = 0
+    For i = 1 To CfObjCnt
+        If CfObjKind(i) = kind Then c = c + 1
+    Next i
+    CfCountOfKind = c
+End Function
+
+Function CfExtract(showMsg As Boolean) As Boolean
+    Dim stepName As String, wsIn As Worksheet, wsOut As Worksheet
+    Dim ur As Range, data As Variant, isArr As Boolean
+    Dim r1 As Long, r2 As Long, c1 As Long, c2 As Long, rr As Long, cc As Long
+    Dim cellVal As Variant, cellText As String, cellLines As Variant, li As Long
+    Dim line As String, lines() As String, lineCap As Long, lineCnt As Long
+    Dim i As Long, h As Long, outRow As Long, ok As Boolean, seq As Long
+    Dim kinds As Variant, headC As Variant, headD As Variant, ki As Long
+    Dim summary As String
+    On Error GoTo ErrH
+    CfLastErr = ""
+    CfExtract = False
+
+    stepName = "入力シート確認"
+    Set wsIn = CfSheet("入力", False)
+    If wsIn Is Nothing Then
+        If showMsg Then CfMsg "「入力」シートがありません。" & vbCrLf & _
+                              "発生箇所: " & stepName & vbCrLf & _
+                              "Alt+F8 → SetupConfigExtract を先に実行してください。"
+        Exit Function
+    End If
+
+    stepName = "コンフィグ走査"
+    CfObjCap = 1024
+    ReDim CfObjKind(1 To CfObjCap)
+    ReDim CfObjName(1 To CfObjCap)
+    ReDim CfObjType(1 To CfObjCap)
+    ReDim CfObjValue(1 To CfObjCap)
+    CfObjCnt = 0
+    CfHitSet = 0
+    CfHitXml = 0
+    CfHitShow = 0
+    CfDupCnt = 0
+    CfOverflow = False
+    For h = 0 To 65535
+        CfHashKey(h) = ""
+        CfHashIdx(h) = 0
+    Next h
+    lineCap = 4096
+    ReDim lines(1 To lineCap)
+    lineCnt = 0
+
+    On Error Resume Next
+    Set ur = wsIn.UsedRange
+    If Err.Number <> 0 Or ur Is Nothing Then
+        CfNoteErr "使用範囲取得", wsIn.Name, Err.Number, Err.Description
+        Err.Clear
+        On Error GoTo ErrH
+        If showMsg Then CfMsg "入力シートを読めませんでした。" & vbCrLf & _
+                              "発生箇所: " & stepName & " / " & CfLastErr
+        Exit Function
+    End If
+    data = ur.Value
+    Err.Clear
+    On Error GoTo ErrH
+
+    isArr = IsArray(data)
+    If isArr Then
+        r1 = LBound(data, 1)
+        r2 = UBound(data, 1)
+        c1 = LBound(data, 2)
+        c2 = UBound(data, 2)
+    Else
+        r1 = 1
+        r2 = 1
+        c1 = 1
+        c2 = 1
+    End If
+
+    ' 入力シート全体のセルを走査し、セル内の改行も1行ずつに分ける
+    For rr = r1 To r2
+        For cc = c1 To c2
+            If isArr Then
+                cellVal = data(rr, cc)
+            Else
+                cellVal = data
+            End If
+            cellText = ""
+            If Not IsError(cellVal) Then
+                If Not IsEmpty(cellVal) Then
+                    cellText = CStr(cellVal)
+                End If
+            End If
+            If cellText <> "" Then
+                cellText = Replace(cellText, vbCrLf, vbLf)
+                cellText = Replace(cellText, vbCr, vbLf)
+                cellLines = Split(cellText, vbLf)
+                For li = LBound(cellLines) To UBound(cellLines)
+                    line = Trim(CStr(cellLines(li)))
+                    If line <> "" Then
+                        lineCnt = lineCnt + 1
+                        If lineCnt > lineCap Then
+                            lineCap = lineCap * 2
+                            ReDim Preserve lines(1 To lineCap)
+                        End If
+                        lines(lineCnt) = line
+                    End If
+                Next li
+            End If
+        Next cc
+    Next rr
+    If lineCnt > 0 Then ReDim Preserve lines(1 To lineCnt)
+
+    stepName = "抽出（set形式）"
+    CfParseSetLines lines, lineCnt
+    stepName = "抽出（XML形式）"
+    CfParseXmlLines lines, lineCnt
+    stepName = "抽出（show形式）"
+    CfParseShowLines lines, lineCnt
+
+    If CfOverflow Then
+        If showMsg Then CfMsg "オブジェクトが50000件を超えたので止めました。" & vbCrLf & _
+                              "発生箇所: " & stepName
+        Exit Function
+    End If
+
+    stepName = "出力書き込み"
+    Set wsOut = CfPrepareOutputSheet()
+    If wsOut Is Nothing Then
+        If showMsg Then CfMsg "出力シートに書き込めませんでした。" & vbCrLf & _
+                              "発生箇所: " & stepName & " / " & CfLastErr & vbCrLf & _
+                              "シート保護を解除してください。"
+        Exit Function
+    End If
+
+    kinds = Array("アドレスオブジェクト", "サービスオブジェクト", _
+                  "アドレスグループ", "サービスグループ")
+    headC = Array("種類", "プロトコル", "種別", "種別")
+    headD = Array("IPアドレス・値（マスク値のまま）", "ポート番号", _
+                  "メンバー／フィルタ", "メンバー")
+    summary = "アドレスオブジェクト " & CfCountOfKind("アドレスオブジェクト") & "件 / " & _
+              "サービスオブジェクト " & CfCountOfKind("サービスオブジェクト") & "件 / " & _
+              "アドレスグループ " & CfCountOfKind("アドレスグループ") & "件 / " & _
+              "サービスグループ " & CfCountOfKind("サービスグループ") & "件" & _
+              "（set形式 " & CfHitSet & "・XML形式 " & CfHitXml & _
+              "・show形式 " & CfHitShow & "、重複削除 " & CfDupCnt & "件）"
+
+    ok = True
+    ok = CfWriteRC(wsOut, 1, 1, "オブジェクト一覧【全形式対応: set形式／XML形式／show形式】種類ごとに分けて表示。名前が主目的で、IP欄はマスク値のまま", False, True) And ok
+    ok = CfWriteRC(wsOut, 2, 1, summary, False, False) And ok
+    outRow = 3
+    For ki = LBound(kinds) To UBound(kinds)
+        outRow = outRow + 1
+        ok = CfWriteRC(wsOut, outRow, 1, CStr(kinds(ki)) & "一覧", False, True) And ok
+        outRow = outRow + 1
+        ok = CfWriteRC(wsOut, outRow, 1, "No", False, True) And ok
+        ok = CfWriteRC(wsOut, outRow, 2, CStr(kinds(ki)) & "名", False, True) And ok
+        ok = CfWriteRC(wsOut, outRow, 3, CStr(headC(ki)), False, True) And ok
+        ok = CfWriteRC(wsOut, outRow, 4, CStr(headD(ki)), False, True) And ok
+        seq = 0
+        For i = 1 To CfObjCnt
+            If CfObjKind(i) = CStr(kinds(ki)) Then
+                seq = seq + 1
+                outRow = outRow + 1
+                ok = CfWriteRC(wsOut, outRow, 1, CStr(seq), False, False) And ok
+                ok = CfWriteRC(wsOut, outRow, 2, CfObjName(i), False, False) And ok
+                ok = CfWriteRC(wsOut, outRow, 3, CfObjType(i), False, False) And ok
+                ok = CfWriteRC(wsOut, outRow, 4, CfObjValue(i), False, False) And ok
+            End If
+        Next i
+        outRow = outRow + 1
+    Next ki
+    CfSetWidth wsOut, "A", 8
+    CfSetWidth wsOut, "B", 42
+    CfSetWidth wsOut, "C", 20
+    CfSetWidth wsOut, "D", 70
+
+    On Error Resume Next
+    wsOut.Activate
+    wsOut.Range("A1").Select
+    Err.Clear
+    On Error GoTo ErrH
+
+    If Not ok Then
+        If showMsg Then CfMsg "出力の一部を書き込めませんでした。" & vbCrLf & _
+                              "発生箇所: " & stepName & " / " & CfLastErr & vbCrLf & _
+                              "シート保護や結合セルを確認してください。"
+        Exit Function
+    End If
+
+    CfExtract = True
+    If showMsg Then
+        If CfObjCnt = 0 Then
+            CfMsg "オブジェクトが見つかりませんでした。" & vbCrLf & _
+                  "走査した行: " & lineCnt & "行" & vbCrLf & _
+                  "入力シートにコンフィグ（set形式／XML形式／show形式）が貼れているか確認してください。"
+        Else
+            CfMsg "できました。走査した行 " & lineCnt & "行 → 合計 " & CfObjCnt & "件。" & vbCrLf & _
+                  summary & vbCrLf & _
+                  "出力シート「" & wsOut.Name & "」を見てください。"
+        End If
+    End If
+    Exit Function
+ErrH:
+    If showMsg Then CfMsg "抽出でエラーになりました。" & vbCrLf & _
+                          "発生箇所: " & stepName & " / エラー" & Err.Number & ": " & Err.Description
+    CfExtract = False
+End Function
+
+Sub ExtractConfigObjects()
+    ' 「オブジェクトを抽出」ボタン用
+    On Error GoTo ErrH
+    CfExtract True
+    Exit Sub
+ErrH:
+    CfMsg "抽出でエラーになりました。" & vbCrLf & _
+          "発生箇所: 抽出開始 / エラー" & Err.Number & ": " & Err.Description
+End Sub
+
+Sub CfDeleteAllButtons(ws As Worksheet)
+    ' シート上の古いボタンを全削除する（削除できない環境では無限ループしない）
+    Dim guard As Long
+    On Error Resume Next
+    guard = 0
+    Do While ws.Buttons.Count > 0 And guard < 50
+        ws.Buttons(1).Delete
+        If Err.Number <> 0 Then
+            Err.Clear
+            Exit Do
+        End If
+        guard = guard + 1
+    Loop
+    Err.Clear
+End Sub
+
+Function CfAddButton(ws As Worksheet) As Boolean
+    Dim btn As Button, anchor As Range
+    On Error Resume Next
+    Set anchor = ws.Range("A3")
+    Set btn = ws.Buttons.Add(anchor.Left, anchor.Top, 240, 36)
+    If Err.Number <> 0 Or btn Is Nothing Then
+        CfNoteErr "ボタン作成（オブジェクトを抽出）", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        CfAddButton = False
+        Exit Function
+    End If
+    btn.Caption = "オブジェクトを抽出"
+    Err.Clear
+    btn.OnAction = "ExtractConfigObjects"
+    If Err.Number <> 0 Then
+        CfNoteErr "ボタン接続（オブジェクトを抽出）", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        CfAddButton = False
+        Exit Function
+    End If
+    CfAddButton = True
+End Function
+
+Sub SetupConfigExtract()
+    Dim stepName As String, wsIn As Worksheet, wsOut As Worksheet, btnOk As Boolean
+    Dim dummy As Variant, i As Long
+    On Error GoTo ErrH
+    CfLastErr = ""
+
+    stepName = "入力シート作成"
+    Set wsIn = CfSheet("入力", True)
+    If wsIn Is Nothing Then
+        CfMsg "「入力」シートを用意できませんでした。" & vbCrLf & _
+              "発生箇所: " & stepName & " / " & CfLastErr & vbCrLf & _
+              "ブックのシート構成が保護されていないか確認してください。既存データは変更していません。"
+        Exit Sub
+    End If
+    CfWriteCell wsIn, "A1", "コンフィグ抽出【全形式対応: set形式／XML形式／show形式（階層形式）】", True, True
+    CfWriteCell wsIn, "A2", "コンフィグをこのシートのセルに貼ってください。1つのセルに全部でも、複数セルに分かれていても大丈夫です（シート全体を走査します）。形式はset／XML／showのどれでも、混ざっていても大丈夫です。アドレスオブジェクト／サービスオブジェクト／アドレスグループ／サービスグループを種類ごとに分けて出します。マクロは別添コードを貼って.xlsmで保存し、Alt+F8 → SetupConfigExtract を実行してから「オブジェクトを抽出」を押してください。IPがマスクされていても名前を抜き出します。下は各形式のダミーです（実コンフィグを貼る前にダミー行を消してください）。", True, False
+    CfWriteCell wsIn, "A3", "（ボタンはSetup実行後にここに出ます）", True, False
+    CfWriteCell wsIn, "A4", "コンフィグ貼り付け欄（A5から下へ。どこに貼っても走査します）", True, True
+
+    ' 貼り付け欄に既にコンフィグがあれば、ダミーを足して混ぜない
+    Dim hasConfig As Boolean, urIn As Range, rr As Long, cc As Long
+    hasConfig = False
+    On Error Resume Next
+    Set urIn = wsIn.UsedRange
+    If Err.Number = 0 And Not urIn Is Nothing Then
+        For rr = urIn.Row To urIn.Row + urIn.Rows.Count - 1
+            If rr >= 5 Then
+                For cc = urIn.Column To urIn.Column + urIn.Columns.Count - 1
+                    If CfCellText(wsIn.Cells(rr, cc)) <> "" Then
+                        hasConfig = True
+                        Exit For
+                    End If
+                Next cc
+            End If
+            If hasConfig Then Exit For
+        Next rr
+    End If
+    Err.Clear
+    On Error GoTo ErrH
+
+    dummy = Array( _
+        "# 【ダミー1 set形式】", _
+        "set deviceconfig system hostname dummy-fw01", _
+        "set address A_50_WEB01_V4 ip-netmask 192.0.2.11/32", _
+        "set address A_50_WEB01_V4 description ""dummy web server""", _
+        "set address A_50_WEB01_V4 tag [ dummy ]", _
+        "set address A_50_DB01_V4 ip-netmask 192.0.2.12/32", _
+        "set address A_50_NET_V4 ip-netmask 192.0.2.0/24", _
+        "set address A_50_RANGE_V4 ip-range 192.0.2.20-192.0.2.30", _
+        "set address A_50_MASKED_V4 ip-netmask ***.***.***.***/32", _
+        "set address A_50_NAMEONLY_V4 ip-netmask", _
+        "set vsys vsys1 address A_50_AP01_V4 ip-netmask 192.0.2.13/32", _
+        "set shared address SHARED_DNS_V4 ip-netmask 192.0.2.53/32", _
+        "set address FQDN_DUMMY fqdn dummy.example.invalid", _
+        "set address-group AG_DUMMY_WEB static [ A_50_WEB01_V4 A_50_AP01_V4 ]", _
+        "set address-group AG_DUMMY_DYNAMIC dynamic filter ""dummy-tag""", _
+        "set service S_TCP_443 protocol tcp port 443", _
+        "set service S_TCP_80 protocol tcp port 80", _
+        "set service S_UDP_53 protocol udp port 53", _
+        "set service-group SG_DUMMY_WEB members [ S_TCP_443 S_TCP_80 ]", _
+        "set rulebase security rules P_DUMMY from ZONE-A to ZONE-B source A_50_WEB01_V4 destination A_50_DB01_V4 service S_TCP_443 action allow", _
+        "set address A_50_WEB01_V4 ip-netmask 192.0.2.11/32", _
+        "# 【ダミー2 XML形式】", _
+        "<config><shared>", _
+        "  <address>", _
+        "    <entry name=""XML_WEB01_V4""><ip-netmask>192.0.2.21/32</ip-netmask><description>dummy</description></entry>", _
+        "    <entry name=""XML_MASKED_V4""><ip-netmask>***.***.***.***/32</ip-netmask></entry>", _
+        "    <entry name=""A_50_WEB01_V4""><ip-netmask>192.0.2.11/32</ip-netmask></entry>", _
+        "  </address>", _
+        "  <address-group>", _
+        "    <entry name=""AG_XML_WEB""><static><member>XML_WEB01_V4</member><member>A_50_WEB01_V4</member></static></entry>", _
+        "  </address-group>", _
+        "  <service>", _
+        "    <entry name=""S_XML_TCP_8443""><protocol><tcp><port>8443</port></tcp></protocol></entry>", _
+        "    <entry name=""S_XML_UDP_123""><protocol><udp><port>123</port></udp></protocol></entry>", _
+        "  </service>", _
+        "  <service-group>", _
+        "    <entry name=""SG_XML""><members><member>S_XML_TCP_8443</member><member>S_XML_UDP_123</member></members></entry>", _
+        "  </service-group>", _
+        "</shared></config>", _
+        "# 【ダミー3 show形式（階層形式）】", _
+        "vsys {", _
+        "  vsys1 {", _
+        "    address {", _
+        "      SHOW_WEB01_V4 {", _
+        "        ip-netmask 192.0.2.31/32;", _
+        "      }", _
+        "      SHOW_MASKED_V4 {", _
+        "        ip-netmask ***.***.***.***/32;", _
+        "      }", _
+        "    }", _
+        "    address-group {", _
+        "      AG_SHOW_WEB {", _
+        "        static [ SHOW_WEB01_V4 A_50_WEB01_V4 ];", _
+        "      }", _
+        "    }", _
+        "    service {", _
+        "      S_SHOW_TCP_8080 {", _
+        "        protocol {", _
+        "          tcp {", _
+        "            port 8080;", _
+        "          }", _
+        "        }", _
+        "      }", _
+        "    }", _
+        "    service-group {", _
+        "      SG_SHOW {", _
+        "        members [ S_SHOW_TCP_8080 S_TCP_443 ];", _
+        "      }", _
+        "    }", _
+        "  }", _
+        "}")
+    If Not hasConfig Then
+        For i = LBound(dummy) To UBound(dummy)
+            CfWriteRC wsIn, 5 + (i - LBound(dummy)), 1, CStr(dummy(i)), True, False
+        Next i
+    End If
+
+    CfSetWidth wsIn, "A", 105
+    CfSetWidth wsIn, "B", 20
+    CfSetWidth wsIn, "C", 20
+    CfSetWidth wsIn, "D", 20
+    On Error Resume Next
+    wsIn.Rows(2).RowHeight = 58
+    wsIn.Range("A2").WrapText = True
+    wsIn.Rows(3).RowHeight = 30
+    Err.Clear
+    On Error GoTo ErrH
+
+    stepName = "出力シート作成"
+    Set wsOut = CfSheet("出力", True)
+    If wsOut Is Nothing Then
+        CfMsg "「出力」シートを用意できませんでした。" & vbCrLf & _
+              "発生箇所: " & stepName & " / " & CfLastErr
+        Exit Sub
+    End If
+    CfWriteCell wsOut, "A1", "オブジェクト一覧【全形式対応: set形式／XML形式／show形式】種類ごとに分けて表示。名前が主目的で、IP欄はマスク値のまま", True, True
+    CfWriteCell wsOut, "A2", "「オブジェクトを抽出」を押すと、アドレスオブジェクト／サービスオブジェクト／アドレスグループ／サービスグループの一覧が出ます。", True, False
+    CfSetWidth wsOut, "A", 8
+    CfSetWidth wsOut, "B", 42
+    CfSetWidth wsOut, "C", 20
+    CfSetWidth wsOut, "D", 70
+
+    stepName = "ボタン作成"
+    CfDeleteAllButtons wsIn
+    btnOk = CfAddButton(wsIn)
+
+    On Error Resume Next
+    wsIn.Activate
+    Err.Clear
+    On Error GoTo ErrH
+
+    If btnOk Then
+        CfMsg "準備できました。" & vbCrLf & _
+              "「入力」シートにコンフィグを貼って「オブジェクトを抽出」を押してください。" & vbCrLf & _
+              "set形式／XML形式／show形式のどれでも、1つのセルに全部でも、複数セルに分かれていても大丈夫です。"
+    Else
+        CfMsg "シートは用意できましたが、ボタンを作れませんでした。" & vbCrLf & _
+              "発生箇所: " & stepName & " / " & CfLastErr & vbCrLf & _
+              "Alt+F8 → ExtractConfigObjects でも抽出できます。"
+    End If
+    Exit Sub
+ErrH:
+    CfMsg "準備でエラーになりました。" & vbCrLf & _
+          "発生箇所: " & stepName & " / エラー" & Err.Number & ": " & Err.Description
+End Sub

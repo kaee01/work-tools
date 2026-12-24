@@ -1,11 +1,11 @@
-' 要件表ポリシー集約システム VBA（2026-12-24改訂・ダミー値入り・機器列／TCP・UDPとポート分割対応）
+' 要件表ポリシー集約システム VBA（2026-12-25改訂・ダミー値入り・機器列／TCP・UDPとポート分割／命名マスター対応）
 ' 要件表の列を貼るだけで、変更管理表に載せるポリシーとオブジェクト一覧を
 ' 毎回同じ形で作る。既存ポリシーに含まれていれば「既存のPOLICY-xxxに
 ' 含まれてます」と判定し、新規作成しない。
 ' 使い方:
 ' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
 ' 2. Alt+F8 → SetupYoukenSystem を実行
-'    （「入力」「DB」「出力」シートと「ポリシーを作成」ボタンができる。
+'    （「入力」「DB」「命名マスター」「出力」シートと「ポリシーを作成」ボタンができる。
 '      最初はダミー値が入っている）
 ' 3. 「入力」シートのA2から、要件表をそのまま貼る
 '    列は固定: A=系統 / B=拠点 / C=機器 / D=送信元IP / E=宛先IP / F=TCP/UDP / G=ポート番号
@@ -25,12 +25,22 @@
 '   サービスがサービスグループ経由でもヒットする
 ' ・集約したサービスの全部が既存ポリシーに含まれていれば「既存」、
 '   一部だけなら「新規（一部は既存のPOLICY-xxxに含まれてます）」
-' ・ポリシー名はテキトー（POLICY-001から連番）。命名規則なし
+' ・新規名は「命名マスター」シートの種類・拠点番号・ゾーン略称・テンプレートで自動生成する
+'   例: アドレスオブジェクト {種類}_{拠点番号}_{ホスト名}_V4 → A_50_ホスト名_V4
+'   既存ポリシー名・DB登録済みオブジェクト名はDBの名前を優先する
 ' ※Setupは再実行OK。既存の入力値・DBは消さない（空のセルにだけダミーを書く）。
 '   ただしダミーを消したセルにSetupを再実行するとダミーが戻る。
 '   ボタンは古いものを全削除して付け直すので増えない。
 ' ※系統名・拠点名は固定判定しない。ダミー名（A系統/B系統/C系統/その他系統、00拠点〜04拠点）を
 '   実名に変えても、入力とDBの両方で同じ名前にすればそのまま動く。
+' ※拠点マスターは「命名マスター」シートのD・E列（D=拠点 / E=拠点番号）。
+'   本番で件数が多くても、D6から下へ何行でもコピペしてよい。空行が混ざっても
+'   最後まで全部読み込む（上限20000件）。A・B列の種類・ゾーン略称・テンプレート欄を
+'   潰さない配置にしてある。旧版のA・B列拠点マスターも読めるが、D・E列が優先される。
+' ※種類マスターの略称は「命名マスター」シートB列を書き換えれば変わる
+'   （アドレスオブジェクト=A / アドレスグループ=AG / サービスオブジェクト=S /
+'     サービスグループ=SG / ポリシー=P。ポリシーをPR等に変えてもよい）。
+' ※ゾーン略称マスターは今回の集約には関係ないが、命名テンプレート用に残してある。
 ' ※マクロ名の対応: SetupYoukenSystem=準備、MakeYoukenPolicy=ポリシーを作成（ボタン）
 
 Public YkLastErr As String   ' 直近の失敗詳細（MsgBox表示用）
@@ -47,6 +57,13 @@ Private YkSG_Cnt As Long
 Private YkEP_Sys(1 To 5000) As String, YkEP_Site(1 To 5000) As String, YkEP_Name(1 To 5000) As String
 Private YkEP_Src(1 To 5000) As String, YkEP_Dst(1 To 5000) As String, YkEP_Svc(1 To 5000) As String
 Private YkEP_Cnt As Long
+
+' 命名マスター格納用
+Private YkNM_TypeName(1 To 100) As String, YkNM_TypeCode(1 To 100) As String, YkNM_TypeCnt As Long
+Private YkNM_SiteName(1 To 20000) As String, YkNM_SiteCode(1 To 20000) As String, YkNM_SiteCnt As Long
+Private YkNM_ZoneName(1 To 500) As String, YkNM_ZoneCode(1 To 500) As String, YkNM_ZoneCnt As Long
+Private YkNM_TmplKind(1 To 100) As String, YkNM_TmplText(1 To 100) As String, YkNM_TmplCnt As Long
+Private YkNM_SrcZone As String, YkNM_DstZone As String
 
 Sub YkMsg(s As String)
     MsgBox s
@@ -277,6 +294,297 @@ Function YkSvcKey(proto As String, port As String) As String
     YkSvcKey = UCase(proto) & "/" & Format(Val(port), "0")
 End Function
 
+
+Sub YkWriteRowAt(ws As Worksheet, r As Long, col As Long, vals As Variant)
+    ' ダミー行を指定列から書く（空のセルにだけ。既存値は消さない）
+    Dim i As Long
+    For i = LBound(vals) To UBound(vals)
+        YkWriteRC ws, r, col + i - LBound(vals), CStr(vals(i)), True, False
+    Next i
+End Sub
+
+Sub YkSetupNamingSheet(ws As Worksheet)
+    ' 命名マスターのダミー初期値を書く。既存値は消さない（空セルだけ）。
+    ' 拠点マスターだけは件数が多いので、A・B列の他の欄を潰さないよう
+    ' D・E列に置き、D6から下へ何行でもコピペできる形にする。
+    Dim r As Long, legacySite As Boolean
+    ' 旧版のA・B列拠点マスターが残っているブックでは、D・E列にダミーを書いて
+    ' 実値を上書きしない（D・E列へコピペしてもらうまで旧配置のまま読む）
+    legacySite = (YkCellText(ws.Cells(12, 1)) = "【拠点マスター】")
+    YkWriteRC ws, 1, 1, "命名マスター（ダミー値。実値に置換してください。テンプレートを変えると生成名が変わります）", True, True
+    YkWriteRC ws, 2, 1, "使える置換項目: {種類} {拠点番号} {拠点} {系統} {ホスト名} {送信元ゾーン} {宛先ゾーン} {送信元ゾーン略称} {宛先ゾーン略称} {ゾーン略称} {プロトコル} {ポート} {連番} {送信元} {宛先} {サービス}", True, False
+    YkWriteRC ws, 3, 1, "拠点マスターは右のD・E列にD6から下へ何行でもコピペ可（空行が混ざっても全部読み込む）。種類の略称はB列を書き換えれば変わる（例: ポリシー P→PR）。", True, False
+    r = 4
+    YkWriteRC ws, r, 1, "【種類マスター】", True, True: r = r + 1
+    YkWriteRow ws, r, Array("種類", "略称"): r = r + 1
+    YkWriteRow ws, r, Array("アドレスオブジェクト", "A"): r = r + 1
+    YkWriteRow ws, r, Array("アドレスグループ", "AG"): r = r + 1
+    YkWriteRow ws, r, Array("サービスオブジェクト", "S"): r = r + 1
+    YkWriteRow ws, r, Array("サービスグループ", "SG"): r = r + 1
+    YkWriteRow ws, r, Array("ポリシー", "P"): r = r + 2
+    ' 旧版でここにあった拠点マスターの場所。今は案内だけ（旧データが残っていても消さない）
+    YkWriteRC ws, r, 1, "【拠点マスターはD・E列】", True, True: r = r + 1
+    YkWriteRow ws, r, Array("D6から下へ何行でもコピペ可", "空行が混ざっても全部読み込む（上限20000件）"): r = r + 7
+    YkWriteRC ws, r, 1, "【ゾーン略称マスター】", True, True: r = r + 1
+    YkWriteRow ws, r, Array("ゾーン", "略称"): r = r + 1
+    YkWriteRow ws, r, Array("ZONE-A", "A"): r = r + 1
+    YkWriteRow ws, r, Array("ZONE-B", "B"): r = r + 1
+    YkWriteRow ws, r, Array("ZONE-Q", "Q"): r = r + 2
+    YkWriteRC ws, r, 1, "【既定ゾーン】", True, True: r = r + 1
+    YkWriteRow ws, r, Array("項目", "ゾーン"): r = r + 1
+    YkWriteRow ws, r, Array("送信元ゾーン", "ZONE-A"): r = r + 1
+    YkWriteRow ws, r, Array("宛先ゾーン", "ZONE-B"): r = r + 2
+    YkWriteRC ws, r, 1, "【命名テンプレート】", True, True: r = r + 1
+    YkWriteRow ws, r, Array("種類", "テンプレート"): r = r + 1
+    YkWriteRow ws, r, Array("アドレスオブジェクト", "{種類}_{拠点番号}_{ホスト名}_V4"): r = r + 1
+    YkWriteRow ws, r, Array("アドレスグループ", "{種類}_{拠点番号}_{ホスト名}_V4"): r = r + 1
+    YkWriteRow ws, r, Array("サービスオブジェクト", "{種類}_{プロトコル}_{ポート}"): r = r + 1
+    YkWriteRow ws, r, Array("サービスグループ", "{種類}_{プロトコル}_{ポート}"): r = r + 1
+    YkWriteRow ws, r, Array("ポリシー", "{種類}_{拠点番号}_{送信元ゾーン略称}_{宛先ゾーン略称}_{ホスト名}_{連番}")
+    ' 拠点マスター（D・E列）。下に他の欄が無いので、何行貼っても潰れない
+    YkWriteRC ws, 4, 4, "【拠点マスター】", True, True
+    YkWriteRowAt ws, 5, 4, Array("拠点", "拠点番号")
+    If Not legacySite Then
+        YkWriteRowAt ws, 6, 4, Array("00拠点", "50")
+        YkWriteRowAt ws, 7, 4, Array("01拠点", "51")
+        YkWriteRowAt ws, 8, 4, Array("02拠点", "52")
+        YkWriteRowAt ws, 9, 4, Array("03拠点", "53")
+        YkWriteRowAt ws, 10, 4, Array("04拠点", "54")
+        YkWriteRC ws, 11, 4, "↓この下へ何行でもコピペ可", True, False
+    End If
+    YkSetWidth ws, "A", 28
+    YkSetWidth ws, "B", 72
+    YkSetWidth ws, "C", 4
+    YkSetWidth ws, "D", 28
+    YkSetWidth ws, "E", 16
+    On Error Resume Next
+    ws.Columns("D:E").NumberFormat = "@"
+    Err.Clear
+    On Error GoTo 0
+End Sub
+
+Function YkVarText(v As Variant) As String
+    ' 一括読み込みしたセルの値を文字列で返す（先頭ゼロ保持・数値は整数表記）
+    On Error Resume Next
+    If IsError(v) Or IsEmpty(v) Then
+        YkVarText = ""
+    ElseIf VarType(v) = vbString Then
+        YkVarText = Trim(CStr(v))
+    ElseIf IsNumeric(v) Then
+        YkVarText = Format(v, "0")
+    Else
+        YkVarText = Trim(CStr(v))
+    End If
+    If Err.Number <> 0 Then
+        YkVarText = ""
+        Err.Clear
+    End If
+End Function
+
+Sub YkAddSiteMaster(nm As String, cd As String)
+    ' 同じ拠点が重複したら、後から読んだ方（D・E列）が勝つよう末尾に積む
+    If nm = "" Or cd = "" Then Exit Sub
+    If YkNM_SiteCnt >= 20000 Then Exit Sub
+    YkNM_SiteCnt = YkNM_SiteCnt + 1
+    YkNM_SiteName(YkNM_SiteCnt) = nm: YkNM_SiteCode(YkNM_SiteCnt) = cd
+End Sub
+
+Sub YkLoadNaming(ws As Worksheet)
+    ' 命名マスターを全部読み込む。行数は固定しない。
+    ' ・A・B列: 種類／ゾーン略称／既定ゾーン／命名テンプレート（旧版の拠点マスターも読む）
+    ' ・D・E列: 拠点マスター。D6から下へ何行コピペされていても、空行を飛ばして
+    '   最後まで全部読み込む（上限20000件）。同じ拠点はD・E列の値が優先される。
+    Dim data As Variant, r As Long, maxRow As Long
+    Dim marker As String, kind As String, v1 As String, v2 As String
+    Dim inSite As Boolean
+    YkNM_TypeCnt = 0: YkNM_SiteCnt = 0: YkNM_ZoneCnt = 0: YkNM_TmplCnt = 0
+    YkNM_SrcZone = "ZONE-A": YkNM_DstZone = "ZONE-B"
+    maxRow = 20000
+    On Error Resume Next
+    data = ws.Range("A1:E" & maxRow).Value
+    If Err.Number <> 0 Or Not IsArray(data) Then
+        Err.Clear
+        On Error GoTo 0
+        Exit Sub
+    End If
+    On Error GoTo 0
+
+    ' 1回目: A・B列
+    kind = ""
+    For r = 1 To maxRow
+        marker = YkVarText(data(r, 1))
+        If Left(marker, 1) = "【" Then
+            If InStr(marker, "拠点マスターは") > 0 Then
+                kind = ""
+            ElseIf InStr(marker, "種類マスター") > 0 Then
+                kind = "TYPE"
+            ElseIf InStr(marker, "拠点マスター") > 0 Then
+                kind = "SITE"
+            ElseIf InStr(marker, "ゾーン略称マスター") > 0 Then
+                kind = "ZONE"
+            ElseIf InStr(marker, "既定ゾーン") > 0 Then
+                kind = "DEFZONE"
+            ElseIf InStr(marker, "命名テンプレート") > 0 Then
+                kind = "TMPL"
+            Else
+                kind = ""
+            End If
+        ElseIf marker = "" Then
+            ' 空行は飛ばすだけ。欄の途中でも読み込みを止めない
+        ElseIf kind <> "" Then
+            v1 = marker
+            v2 = YkVarText(data(r, 2))
+            If v2 <> "" And Not YkIsMasterHeader(v1, v2) Then
+                If kind = "TYPE" And YkNM_TypeCnt < 100 Then
+                    YkNM_TypeCnt = YkNM_TypeCnt + 1
+                    YkNM_TypeName(YkNM_TypeCnt) = v1: YkNM_TypeCode(YkNM_TypeCnt) = v2
+                ElseIf kind = "SITE" Then
+                    YkAddSiteMaster v1, v2
+                ElseIf kind = "ZONE" And YkNM_ZoneCnt < 500 Then
+                    YkNM_ZoneCnt = YkNM_ZoneCnt + 1
+                    YkNM_ZoneName(YkNM_ZoneCnt) = v1: YkNM_ZoneCode(YkNM_ZoneCnt) = v2
+                ElseIf kind = "DEFZONE" Then
+                    If v1 = "送信元ゾーン" Then YkNM_SrcZone = v2
+                    If v1 = "宛先ゾーン" Then YkNM_DstZone = v2
+                ElseIf kind = "TMPL" And YkNM_TmplCnt < 100 Then
+                    YkNM_TmplCnt = YkNM_TmplCnt + 1
+                    YkNM_TmplKind(YkNM_TmplCnt) = v1: YkNM_TmplText(YkNM_TmplCnt) = v2
+                End If
+            End If
+        End If
+    Next r
+
+    ' 2回目: D・E列の拠点マスター（こちらが優先。何行あっても全部読む）
+    inSite = False
+    For r = 1 To maxRow
+        marker = YkVarText(data(r, 4))
+        If Left(marker, 1) = "【" Then
+            inSite = (InStr(marker, "拠点マスター") > 0)
+        ElseIf inSite And marker <> "" Then
+            v2 = YkVarText(data(r, 5))
+            If v2 <> "" And Not YkIsMasterHeader(marker, v2) Then
+                YkAddSiteMaster marker, v2
+            End If
+        End If
+    Next r
+End Sub
+
+Function YkIsMasterHeader(v1 As String, v2 As String) As Boolean
+    ' 見出し行そのもの（コピペで混ざった場合も含む）はデータとして読まない
+    YkIsMasterHeader = (v1 = "種類" And (v2 = "略称" Or v2 = "テンプレート")) Or _
+                       (v1 = "拠点" And v2 = "拠点番号") Or _
+                       (v1 = "ゾーン" And v2 = "略称") Or _
+                       (v1 = "項目" And v2 = "ゾーン")
+End Function
+
+Function YkCleanNamePart(s As String) As String
+    ' 名前に使いにくい文字を除く／置換する（空白・#・スラッシュ等）
+    Dim t As String
+    t = Trim(s)
+    t = Replace(t, " ", "_")
+    t = Replace(t, "　", "_")
+    t = Replace(t, "#", "")
+    t = Replace(t, "/", "_")
+    t = Replace(t, "\", "_")
+    t = Replace(t, ":", "_")
+    t = Replace(t, ";", "_")
+    t = Replace(t, ",", "_")
+    t = Replace(t, "、", "_")
+    YkCleanNamePart = t
+End Function
+
+Function YkKindCode(kind As String) As String
+    Dim i As Long
+    For i = YkNM_TypeCnt To 1 Step -1
+        If YkSame(YkNM_TypeName(i), kind) Then
+            YkKindCode = YkNM_TypeCode(i): Exit Function
+        End If
+    Next i
+    Select Case kind
+        Case "アドレスオブジェクト": YkKindCode = "A"
+        Case "アドレスグループ": YkKindCode = "AG"
+        Case "サービスオブジェクト": YkKindCode = "S"
+        Case "サービスグループ": YkKindCode = "SG"
+        Case "ポリシー": YkKindCode = "P"
+        Case Else: YkKindCode = YkCleanNamePart(kind)
+    End Select
+End Function
+
+Function YkSiteCode(site As String) As String
+    Dim i As Long
+    For i = YkNM_SiteCnt To 1 Step -1
+        If YkSame(YkNM_SiteName(i), site) Then
+            YkSiteCode = YkNM_SiteCode(i): Exit Function
+        End If
+    Next i
+    YkSiteCode = YkCleanNamePart(site)
+End Function
+
+Function YkZoneCode(zone As String) As String
+    Dim i As Long
+    For i = YkNM_ZoneCnt To 1 Step -1
+        If YkSame(YkNM_ZoneName(i), zone) Then
+            YkZoneCode = YkNM_ZoneCode(i): Exit Function
+        End If
+    Next i
+    YkZoneCode = YkCleanNamePart(zone)
+End Function
+
+Function YkTemplate(kind As String) As String
+    Dim i As Long
+    For i = YkNM_TmplCnt To 1 Step -1
+        If YkSame(YkNM_TmplKind(i), kind) Then
+            YkTemplate = YkNM_TmplText(i): Exit Function
+        End If
+    Next i
+    Select Case kind
+        Case "サービスオブジェクト", "サービスグループ"
+            YkTemplate = "{種類}_{プロトコル}_{ポート}"
+        Case "ポリシー"
+            YkTemplate = "{種類}_{拠点番号}_{送信元ゾーン略称}_{宛先ゾーン略称}_{ホスト名}_{連番}"
+        Case Else
+            YkTemplate = "{種類}_{拠点番号}_{ホスト名}_V4"
+    End Select
+End Function
+
+Function YkHostFallback(device As String, ip As String) As String
+    Dim p As Long
+    If Trim(device) <> "" Then
+        YkHostFallback = device
+    Else
+        p = InStrRev(ip, ".")
+        If p > 0 Then
+            YkHostFallback = "HOST" & Mid(ip, p + 1)
+        Else
+            YkHostFallback = "HOST"
+        End If
+    End If
+End Function
+
+Function YkGeneratedName(kind As String, sys As String, site As String, host As String, _
+                         proto As String, port As String, seq As Long, _
+                         srcName As String, dstName As String, svc As String) As String
+    Dim t As String
+    t = YkTemplate(kind)
+    t = Replace(t, "{種類}", YkCleanNamePart(YkKindCode(kind)))
+    t = Replace(t, "{拠点番号}", YkCleanNamePart(YkSiteCode(site)))
+    t = Replace(t, "{拠点}", YkCleanNamePart(site))
+    t = Replace(t, "{系統}", YkCleanNamePart(sys))
+    t = Replace(t, "{ホスト名}", YkCleanNamePart(host))
+    t = Replace(t, "{送信元ゾーン略称}", YkCleanNamePart(YkZoneCode(YkNM_SrcZone)))
+    t = Replace(t, "{宛先ゾーン略称}", YkCleanNamePart(YkZoneCode(YkNM_DstZone)))
+    t = Replace(t, "{ゾーン略称}", YkCleanNamePart(YkZoneCode(YkNM_SrcZone)))
+    t = Replace(t, "{送信元ゾーン}", YkCleanNamePart(YkNM_SrcZone))
+    t = Replace(t, "{宛先ゾーン}", YkCleanNamePart(YkNM_DstZone))
+    t = Replace(t, "{プロトコル}", UCase(YkCleanNamePart(proto)))
+    t = Replace(t, "{ポート}", YkCleanNamePart(port))
+    t = Replace(t, "{連番}", Format(seq, "000"))
+    t = Replace(t, "{送信元}", YkCleanNamePart(srcName))
+    t = Replace(t, "{宛先}", YkCleanNamePart(dstName))
+    t = Replace(t, "{サービス}", YkCleanNamePart(Replace(svc, "/", "_")))
+    YkGeneratedName = t
+End Function
+
 Sub YkLoadDb(ws As Worksheet)
     ' DBシートの5ブロック（【…】見出しの下）を読み込む。
     ' 各ブロックは見出し行の次が列名、その次からデータ、空行で終わり。
@@ -441,17 +749,19 @@ End Function
 
 Function YkMake(showMsg As Boolean) As Boolean
     ' 入力を集約・判定して「出力」シートに書き出す
-    Dim wsIn As Worksheet, wsDb As Worksheet, wsOut As Worksheet
+    Dim wsIn As Worksheet, wsDb As Worksheet, wsOut As Worksheet, wsName As Worksheet
     Dim lastRow As Long, r As Long, c As Long, tmpRow As Long
     Dim sys As String, site As String, device As String, srcIP As String, dstIP As String
     Dim protoRaw As String, portRaw As String
     Dim proto As String, port As String, svcKey As String
     Dim srcName As String, dstName As String, srcReg As Boolean, dstReg As Boolean
+    Dim srcOut As String, dstOut As String
     Dim inCnt As Long, dupCnt As Long, errRows As String
     ' 集約結果
     Dim aggSys(1 To 2000) As String, aggSite(1 To 2000) As String, aggDevice(1 To 2000) As String
     Dim aggSrc(1 To 2000) As String, aggSrcIP(1 To 2000) As String
     Dim aggDst(1 To 2000) As String, aggDstIP(1 To 2000) As String, aggSvc(1 To 2000) As String
+    Dim aggSrcOut(1 To 2000) As String, aggDstOut(1 To 2000) As String
     Dim aggSrcReg(1 To 2000) As Boolean, aggDstReg(1 To 2000) As Boolean
     Dim aggCnt As Long, found As Long, i As Long
     ' 判定結果
@@ -471,6 +781,7 @@ Function YkMake(showMsg As Boolean) As Boolean
     Set wsIn = YkSheet("入力", False)
     Set wsDb = YkSheet("DB", False)
     Set wsOut = YkSheet("出力", False)
+    Set wsName = YkSheet("命名マスター", True)
     If wsIn Is Nothing Or wsDb Is Nothing Or wsOut Is Nothing Then
         If showMsg Then YkMsg "「入力」「DB」「出力」シートがそろっていません。" & vbCrLf & _
                               "Alt+F8 → SetupYoukenSystem を先に実行してください。"
@@ -478,8 +789,15 @@ Function YkMake(showMsg As Boolean) As Boolean
         Exit Function
     End If
 
-    stepName = "DB読み込み"
+    stepName = "DB・命名マスター読み込み"
     YkLoadDb wsDb
+    If Not wsName Is Nothing Then
+        YkSetupNamingSheet wsName
+        YkLoadNaming wsName
+    Else
+        YkNM_TypeCnt = 0: YkNM_SiteCnt = 0: YkNM_ZoneCnt = 0: YkNM_TmplCnt = 0
+        YkNM_SrcZone = "ZONE-A": YkNM_DstZone = "ZONE-B"
+    End If
 
     stepName = "入力読み込み・集約"
     lastRow = 1
@@ -515,6 +833,16 @@ Function YkMake(showMsg As Boolean) As Boolean
             dstName = YkAddrNameOf(sys, site, dstIP)
             dstReg = (dstName <> "")
             If Not dstReg Then dstName = dstIP
+            If srcReg Then
+                srcOut = srcName
+            Else
+                srcOut = YkGeneratedName("アドレスオブジェクト", sys, site, YkHostFallback(device, srcIP), proto, port, 1, srcName, dstName, svcKey)
+            End If
+            If dstReg Then
+                dstOut = dstName
+            Else
+                dstOut = YkGeneratedName("アドレスオブジェクト", sys, site, YkHostFallback("", dstIP), proto, port, 1, srcName, dstName, svcKey)
+            End If
             found = 0
             For i = 1 To aggCnt
                 If YkSame(aggSys(i), sys) And YkSame(aggSite(i), site) And YkSame(aggDevice(i), device) And YkSame(aggSrc(i), srcName) And YkSame(aggDst(i), dstName) Then
@@ -530,6 +858,7 @@ Function YkMake(showMsg As Boolean) As Boolean
                     aggDevice(aggCnt) = device
                     aggSrc(aggCnt) = srcName: aggSrcIP(aggCnt) = srcIP: aggSrcReg(aggCnt) = srcReg
                     aggDst(aggCnt) = dstName: aggDstIP(aggCnt) = dstIP: aggDstReg(aggCnt) = dstReg
+                    aggSrcOut(aggCnt) = srcOut: aggDstOut(aggCnt) = dstOut
                     aggSvc(aggCnt) = svcKey
                 End If
             ElseIf YkListHas(aggSvc(found), svcKey) Then
@@ -577,7 +906,7 @@ Function YkMake(showMsg As Boolean) As Boolean
         Else
             newCnt = newCnt + 1
             newSeq = newSeq + 1
-            polName(i) = "POLICY-" & Format(newSeq, "000")
+            polName(i) = YkGeneratedName("ポリシー", aggSys(i), aggSite(i), YkHostFallback(aggDevice(i), aggSrcIP(i)), "", "", newSeq, aggSrcOut(i), aggDstOut(i), aggSvc(i))
             polKubun(i) = "新規"
             If partHit <> "" Then
                 polJudge(i) = "新規（一部は既存の" & partHit & "に含まれてます）"
@@ -592,10 +921,10 @@ Function YkMake(showMsg As Boolean) As Boolean
     ' アドレスオブジェクト（送信元・宛先で使ったもの）
     For i = 1 To aggCnt
         objCnt = YkAddObj(objKind, objSys, objSite, objName, objBody, objKubun, objCnt, _
-                          "アドレスオブジェクト", aggSys(i), aggSite(i), aggSrc(i), aggSrcIP(i), _
+                          "アドレスオブジェクト", aggSys(i), aggSite(i), aggSrcOut(i), aggSrcIP(i), _
                           IIf(aggSrcReg(i), "既存", "新規"))
         objCnt = YkAddObj(objKind, objSys, objSite, objName, objBody, objKubun, objCnt, _
-                          "アドレスオブジェクト", aggSys(i), aggSite(i), aggDst(i), aggDstIP(i), _
+                          "アドレスオブジェクト", aggSys(i), aggSite(i), aggDstOut(i), aggDstIP(i), _
                           IIf(aggDstReg(i), "既存", "新規"))
     Next i
     ' アドレスグループ（使ったオブジェクトを含むもの）
@@ -616,7 +945,7 @@ Function YkMake(showMsg As Boolean) As Boolean
         svcParts = YkSplitList(aggSvc(i))
         For c = LBound(svcParts) To UBound(svcParts)
             svcKey = Trim(CStr(svcParts(c)))
-            objCnt = YkAddSvcObj(objKind, objSys, objSite, objName, objBody, objKubun, objCnt, aggSys(i), svcKey)
+            objCnt = YkAddSvcObj(objKind, objSys, objSite, objName, objBody, objKubun, objCnt, aggSys(i), aggSite(i), aggDevice(i), svcKey)
         Next c
     Next i
     ' サービスグループ（使ったサービスオブジェクトを含むもの）
@@ -680,8 +1009,8 @@ Function YkMake(showMsg As Boolean) As Boolean
         ok = YkWriteRC(wsOut, outRow, 2, aggSite(i), False, False) And ok
         ok = YkWriteRC(wsOut, outRow, 3, aggDevice(i), False, False) And ok
         ok = YkWriteRC(wsOut, outRow, 4, polName(i), False, False) And ok
-        ok = YkWriteRC(wsOut, outRow, 5, aggSrc(i), False, False) And ok
-        ok = YkWriteRC(wsOut, outRow, 6, aggDst(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 5, aggSrcOut(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 6, aggDstOut(i), False, False) And ok
         ok = YkWriteRC(wsOut, outRow, 7, Replace(aggSvc(i), ",", ", "), False, False) And ok
         ok = YkWriteRC(wsOut, outRow, 8, polKubun(i), False, False) And ok
         ok = YkWriteRC(wsOut, outRow, 9, polJudge(i), False, False) And ok
@@ -732,9 +1061,9 @@ End Function
 
 Function YkAddSvcObj(objKind() As String, objSys() As String, objSite() As String, objName() As String, _
                      objBody() As String, objKubun() As String, objCnt As Long, _
-                     sys As String, svcKey As String) As Long
+                     sys As String, site As String, device As String, svcKey As String) As Long
     ' サービス（TCP/22形式）に対応するサービスオブジェクトを一覧に追加
-    Dim i As Long, nm As String, kubun As String
+    Dim i As Long, nm As String, kubun As String, proto As String, port As String
     nm = ""
     For i = 1 To YkSO_Cnt
         If YkSame(YkSO_Sys(i), sys) And YkSame(YkSvcKey(YkSO_Proto(i), YkSO_Port(i)), svcKey) Then
@@ -743,7 +1072,11 @@ Function YkAddSvcObj(objKind() As String, objSys() As String, objSite() As Strin
         End If
     Next i
     If nm = "" Then
-        nm = "SVC-" & Replace(svcKey, "/", "-")
+        If YkParseSvc(svcKey, proto, port) Then
+            nm = YkGeneratedName("サービスオブジェクト", sys, site, device, proto, port, 1, "", "", svcKey)
+        Else
+            nm = "SVC-" & Replace(svcKey, "/", "-")
+        End If
         kubun = "新規"
     Else
         kubun = "既存"
@@ -812,7 +1145,7 @@ Sub YkWriteRow(ws As Worksheet, r As Long, vals As Variant)
 End Sub
 
 Sub SetupYoukenSystem()
-    Dim stepName As String, wsIn As Worksheet, wsDb As Worksheet, wsOut As Worksheet
+    Dim stepName As String, wsIn As Worksheet, wsDb As Worksheet, wsOut As Worksheet, wsName As Worksheet
     Dim btnOk As Boolean, r As Long
     On Error GoTo ErrH
     YkLastErr = ""
@@ -1092,6 +1425,14 @@ Sub SetupYoukenSystem()
     YkSetWidth wsDb, "E", 30
     YkSetWidth wsDb, "F", 20
 
+    stepName = "命名マスターシート作成"
+    Set wsName = YkSheet("命名マスター", True)
+    If wsName Is Nothing Then
+        YkMsg "「命名マスター」シートを用意できませんでした。" & vbCrLf & "詳細: " & YkLastErr
+        Exit Sub
+    End If
+    YkSetupNamingSheet wsName
+
     stepName = "出力シート作成"
     Set wsOut = YkSheet("出力", True)
     If wsOut Is Nothing Then
@@ -1120,7 +1461,8 @@ Sub SetupYoukenSystem()
     If btnOk Then
         YkMsg "準備できました。" & vbCrLf & _
               "「入力」シートのダミー値のまま「ポリシーを作成」を押すと、" & vbCrLf & _
-              "「出力」シートにオブジェクト一覧とポリシー一覧が出ます。"
+              "「出力」シートにオブジェクト一覧とポリシー一覧が出ます。" & vbCrLf & _
+              "新規名は「命名マスター」シートのテンプレートで生成されます。"
     Else
         YkMsg "シートは用意できましたが、ボタンを作れませんでした。" & vbCrLf & _
               "詳細: " & YkLastErr & vbCrLf & _
