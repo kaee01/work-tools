@@ -1,0 +1,81 @@
+' Palo Alto FW 2ゾーン上下構成図をPowerPointに描くVBA
+' 使い方: Alt+F11 → 挿入 → 標準モジュール → 貼り付け → F5（DrawPaloAlto2Zone実行）
+Sub DrawPaloAlto2Zone()
+    Dim sld As Slide
+    Set sld = ActivePresentation.Slides.Add(ActivePresentation.Slides.Count + 1, ppLayoutBlank)
+    sld.Background.Fill.ForeColor.RGB = RGB(238, 243, 249)
+
+    ' タイトル
+    AddBox sld, 0, 0, 960, 60, "このFWにあるゾーンは2つだけ", RGB(31, 58, 95), RGB(255, 255, 255), 28
+
+    ' 物理接続（灰色の線）
+    AddLine sld, 480, 160, 480, 225, RGB(90, 90, 90), 4
+    AddLine sld, 480, 315, 480, 380, RGB(90, 90, 90), 4
+    AddText sld, 490, 178, 120, 20, "ethernet1/1", 11, RGB(90, 90, 90)
+    AddText sld, 490, 333, 120, 20, "ethernet1/2", 11, RGB(90, 90, 90)
+
+    ' ゾーンとFW（上下配置）
+    AddBox sld, 330, 80, 300, 80, "ZONE-A", RGB(255, 255, 255), RGB(46, 139, 87), 24
+    AddBox sld, 330, 380, 300, 80, "ZONE-B", RGB(255, 255, 255), RGB(200, 80, 80), 24
+    AddBox sld, 360, 225, 240, 90, "Palo Alto FW" & vbCrLf & "ethernet1/1　ethernet1/2", RGB(255, 248, 225), RGB(31, 58, 95), 18
+
+    ' 論理矢印（FWを跨ぐ大きい矢印）
+    AddArrow sld, 250, 120, 250, 420, RGB(46, 139, 87)
+    AddArrow sld, 710, 420, 710, 120, RGB(200, 80, 80)
+
+    ' 矢印ラベル
+    AddText sld, 60, 255, 180, 24, "ZONE-A → ZONE-B", 14, RGB(46, 139, 87)
+    AddText sld, 720, 255, 180, 24, "ZONE-B → ZONE-A", 14, RGB(200, 80, 80)
+
+    ' 凡例
+    AddText sld, 230, 490, 500, 24, "灰色＝物理接続　色矢印＝論理（ポリシーの向き）", 13, RGB(70, 70, 70)
+End Sub
+
+Private Sub AddBox(sld As Slide, x As Single, y As Single, w As Single, h As Single, _
+                   txt As String, fill As Long, fore As Long, sz As Single)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddShape(msoShapeRoundedRectangle, x, y, w, h)
+    shp.Fill.ForeColor.RGB = fill
+    shp.Line.ForeColor.RGB = RGB(31, 58, 95)
+    shp.Line.Weight = 2
+    With shp.TextFrame
+        .TextRange.Text = txt
+        .TextRange.Font.Size = sz
+        .TextRange.Font.Bold = msoTrue
+        .TextRange.Font.Color.RGB = fore
+        .TextRange.ParagraphFormat.Alignment = ppAlignCenter
+        .VerticalAnchor = msoAnchorMiddle
+        .WordWrap = msoTrue
+    End With
+End Sub
+
+Private Sub AddLine(sld As Slide, x1 As Single, y1 As Single, x2 As Single, y2 As Single, _
+                    col As Long, wt As Single)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddConnector(msoConnectorStraight, x1, y1, x2, y2)
+    shp.Line.ForeColor.RGB = col
+    shp.Line.Weight = wt
+End Sub
+
+Private Sub AddArrow(sld As Slide, x1 As Single, y1 As Single, x2 As Single, y2 As Single, col As Long)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddConnector(msoConnectorStraight, x1, y1, x2, y2)
+    shp.Line.ForeColor.RGB = col
+    shp.Line.Weight = 5
+    shp.Line.EndArrowheadStyle = msoArrowheadTriangle
+    shp.Line.EndArrowheadLength = msoArrowheadLong
+    shp.Line.EndArrowheadWidth = msoArrowheadWide
+End Sub
+
+Private Sub AddText(sld As Slide, x As Single, y As Single, w As Single, h As Single, _
+                    txt As String, sz As Single, col As Long)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, x, y, w, h)
+    With shp.TextFrame
+        .TextRange.Text = txt
+        .TextRange.Font.Size = sz
+        .TextRange.Font.Bold = msoTrue
+        .TextRange.Font.Color.RGB = col
+        .TextRange.ParagraphFormat.Alignment = ppAlignCenter
+    End With
+End Sub
