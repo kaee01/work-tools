@@ -1,0 +1,1373 @@
+' 要件表ポリシー集約システム VBA（2026-12-24改訂・ダミー値入り・機器列／TCP・UDPとポート分割／命名マスター対応）
+' 要件表の列を貼るだけで、変更管理表に載せるポリシーとオブジェクト一覧を
+' 毎回同じ形で作る。既存ポリシーに含まれていれば「既存のPOLICY-xxxに
+' 含まれてます」と判定し、新規作成しない。
+' 使い方:
+' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
+' 2. Alt+F8 → SetupYoukenSystem を実行
+'    （「入力」「DB」「命名マスター」「出力」シートと「ポリシーを作成」ボタンができる。
+'      最初はダミー値が入っている）
+' 3. 「入力」シートのA2から、要件表をそのまま貼る
+'    列は固定: A=系統 / B=拠点 / C=機器 / D=送信元IP / E=宛先IP / F=TCP/UDP / G=ポート番号
+'    系統・拠点の名前は変更可能。入力とDBで同じ名前を使えばよい（A系統・00拠点等はダミー）
+' 4. 「DB」シートに全系統・全拠点分のマスターを入れる（1シートに全部、系統列・拠点列で振り分け）
+'    アドレスオブジェクト / アドレスグループ / サービスオブジェクト /
+'    サービスグループ / 既存ポリシー の5ブロック
+' 5. 「ポリシーを作成」ボタンを押すと「出力」シートに結果が出る
+'    （オブジェクト一覧4種類＋ポリシー一覧。押すたび上書き）
+' 処理の仕様:
+' ・集約キー = 系統＋拠点＋機器＋送信元＋宛先。同じキーでポートだけ違う行は
+'   1つのポリシーにまとめ、サービスを複数入れる
+' ・同じ内容の行が被ったら1つにする（重複削除）
+' ・送信元IP・宛先IPはDBのアドレスオブジェクトで名前に変換する。
+'   DBに無いIPはIPのまま出し、オブジェクト一覧に「新規」で載せる
+' ・既存ポリシー判定は、送信元・宛先がアドレスグループ経由でも、
+'   サービスがサービスグループ経由でもヒットする
+' ・集約したサービスの全部が既存ポリシーに含まれていれば「既存」、
+'   一部だけなら「新規（一部は既存のPOLICY-xxxに含まれてます）」
+' ・新規名は「命名マスター」シートの種類・拠点番号・ゾーン略称・テンプレートで自動生成する
+'   例: アドレスオブジェクト {種類}_{拠点番号}_{ホスト名}_V4 → A_50_ホスト名_V4
+'   既存ポリシー名・DB登録済みオブジェクト名はDBの名前を優先する
+' ※Setupは再実行OK。既存の入力値・DBは消さない（空のセルにだけダミーを書く）。
+'   ただしダミーを消したセルにSetupを再実行するとダミーが戻る。
+'   ボタンは古いものを全削除して付け直すので増えない。
+' ※系統名・拠点名は固定判定しない。ダミー名（A系統/B系統/C系統/その他系統、00拠点〜04拠点）を
+'   実名に変えても、入力とDBの両方で同じ名前にすればそのまま動く。
+' ※マクロ名の対応: SetupYoukenSystem=準備、MakeYoukenPolicy=ポリシーを作成（ボタン）
+
+Public YkLastErr As String   ' 直近の失敗詳細（MsgBox表示用）
+
+' DB（マスター）格納用。1拠点につき5種類、5拠点分をまとめて保持する
+Private YkAO_Sys(1 To 5000) As String, YkAO_Site(1 To 5000) As String, YkAO_Name(1 To 5000) As String, YkAO_IP(1 To 5000) As String
+Private YkAO_Cnt As Long
+Private YkAG_Sys(1 To 2000) As String, YkAG_Site(1 To 2000) As String, YkAG_Name(1 To 2000) As String, YkAG_Mem(1 To 2000) As String
+Private YkAG_Cnt As Long
+Private YkSO_Sys(1 To 2000) As String, YkSO_Name(1 To 2000) As String, YkSO_Proto(1 To 2000) As String, YkSO_Port(1 To 2000) As String
+Private YkSO_Cnt As Long
+Private YkSG_Sys(1 To 2000) As String, YkSG_Name(1 To 2000) As String, YkSG_Mem(1 To 2000) As String
+Private YkSG_Cnt As Long
+Private YkEP_Sys(1 To 5000) As String, YkEP_Site(1 To 5000) As String, YkEP_Name(1 To 5000) As String
+Private YkEP_Src(1 To 5000) As String, YkEP_Dst(1 To 5000) As String, YkEP_Svc(1 To 5000) As String
+Private YkEP_Cnt As Long
+
+' 命名マスター格納用
+Private YkNM_TypeName(1 To 100) As String, YkNM_TypeCode(1 To 100) As String, YkNM_TypeCnt As Long
+Private YkNM_SiteName(1 To 500) As String, YkNM_SiteCode(1 To 500) As String, YkNM_SiteCnt As Long
+Private YkNM_ZoneName(1 To 500) As String, YkNM_ZoneCode(1 To 500) As String, YkNM_ZoneCnt As Long
+Private YkNM_TmplKind(1 To 100) As String, YkNM_TmplText(1 To 100) As String, YkNM_TmplCnt As Long
+Private YkNM_SrcZone As String, YkNM_DstZone As String
+
+Sub YkMsg(s As String)
+    MsgBox s
+End Sub
+
+Sub YkNoteErr(op As String, sheetName As String, errNum As Long, errDesc As String)
+    YkLastErr = "操作:" & op & " / シート:" & sheetName & _
+                " / エラー" & errNum & ": " & errDesc
+End Sub
+
+Function YkSheet(nm As String, createIt As Boolean) As Worksheet
+    ' 同名シートがあればそれを使う。無ければ作る。失敗しても例外は出さず Nothing を返す。
+    Dim ws As Worksheet, lastSh As Object
+    On Error Resume Next
+    Set ws = ThisWorkbook.Worksheets(nm)
+    If Err.Number = 0 And Not ws Is Nothing Then
+        Err.Clear
+        On Error GoTo 0
+        Set YkSheet = ws
+        Exit Function
+    End If
+    Err.Clear
+    Set ws = Nothing
+    If Not createIt Then
+        On Error GoTo 0
+        Set YkSheet = Nothing
+        Exit Function
+    End If
+    Set lastSh = ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count)
+    Set ws = ThisWorkbook.Worksheets.Add(After:=lastSh)
+    If Err.Number <> 0 Or ws Is Nothing Then
+        YkNoteErr "シート作成", nm, Err.Number, Err.Description
+        Err.Clear
+        On Error GoTo 0
+        Set YkSheet = Nothing
+        Exit Function
+    End If
+    ws.Name = nm
+    If Err.Number <> 0 Then
+        YkNoteErr "シート名設定", nm, Err.Number, Err.Description
+        Err.Clear
+    End If
+    On Error GoTo 0
+    Set YkSheet = ws
+End Function
+
+Function YkCellText(c As Range) As String
+    ' セルの値を文字列で返す。文字列ならそのまま（先頭ゼロ保持）、数値なら整数表記。
+    On Error Resume Next
+    If c Is Nothing Then
+        YkCellText = ""
+        Exit Function
+    End If
+    If IsError(c.Value) Then
+        YkCellText = ""
+    ElseIf IsEmpty(c.Value) Then
+        YkCellText = ""
+    ElseIf VarType(c.Value) = vbString Then
+        YkCellText = Trim(CStr(c.Value))
+    ElseIf IsNumeric(c.Value) Then
+        YkCellText = Format(c.Value, "0")
+    Else
+        YkCellText = Trim(CStr(c.Value))
+    End If
+    If Err.Number <> 0 Then
+        YkCellText = ""
+        Err.Clear
+    End If
+End Function
+
+Function YkWriteRC(ws As Worksheet, r As Long, col As Long, txt As String, _
+                   onlyIfEmpty As Boolean, bold As Boolean) As Boolean
+    ' 文字列として安全に書く（=始まりでも数式にならないよう書式を先に文字列にする）。
+    ' 結合セルの中・保護シート等で書けない時は例外を出さず False を返す。
+    Dim c As Range
+    On Error Resume Next
+    Set c = ws.Cells(r, col)
+    If Err.Number <> 0 Or c Is Nothing Then
+        YkNoteErr "セル参照(" & r & "行" & col & "列)", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        YkWriteRC = False
+        Exit Function
+    End If
+    If onlyIfEmpty Then
+        If YkCellText(c) <> "" Then
+            YkWriteRC = True   ' 既存値を保持
+            Exit Function
+        End If
+    End If
+    ' 結合セルの左上以外には書けない（書くと1004）ので避ける
+    If c.MergeCells Then
+        If c.Address <> c.MergeArea.Cells(1, 1).Address Then
+            YkNoteErr "結合セル内への書き込み回避(" & r & "行" & col & "列)", ws.Name, 1004, "結合範囲の左上ではありません"
+            YkWriteRC = False
+            Exit Function
+        End If
+    End If
+    Err.Clear
+    If ws.ProtectContents And c.Locked Then
+        YkNoteErr "保護シートへの書き込み(" & r & "行" & col & "列)", ws.Name, 1004, "シートが保護されています"
+        YkWriteRC = False
+        Exit Function
+    End If
+    c.NumberFormat = "@"
+    Err.Clear
+    c.Value = txt
+    If Err.Number <> 0 Then
+        YkNoteErr "セル書き込み(" & r & "行" & col & "列)", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        YkWriteRC = False
+        Exit Function
+    End If
+    If bold Then
+        c.Font.Bold = True
+        Err.Clear
+    End If
+    YkWriteRC = True
+End Function
+
+Sub YkSetWidth(ws As Worksheet, col As String, w As Double)
+    On Error Resume Next
+    ws.Columns(col).ColumnWidth = w
+    Err.Clear
+End Sub
+
+Function YkNorm(s As String) As String
+    ' 全角英数字・記号を半角にし、空白を除く（IP・サービスの照合用）
+    Dim i As Long, ch As String, code As Long, out As String
+    out = ""
+    For i = 1 To Len(s)
+        ch = Mid(s, i, 1)
+        code = AscW(ch)
+        If code >= &HFF01 And code <= &HFF5E Then
+            ch = ChrW(code - &HFEE0)
+        ElseIf code = &H3000 Then
+            ch = " "
+        End If
+        If ch <> " " And ch <> vbTab Then out = out & ch
+    Next i
+    YkNorm = out
+End Function
+
+Function YkNormIP(s As String) As String
+    ' IP表記をそろえる（全角→半角、末尾の /32 は外す）
+    Dim t As String
+    t = YkNorm(s)
+    If Right(t, 3) = "/32" Then t = Left(t, Len(t) - 3)
+    YkNormIP = t
+End Function
+
+Function YkSame(a As String, b As String) As Boolean
+    YkSame = (StrComp(Trim(a), Trim(b), vbTextCompare) = 0)
+End Function
+
+Function YkSplitList(s As String) As Variant
+    ' カンマ・読点・セミコロン区切りのリストを配列にする
+    Dim t As String
+    t = Replace(s, "、", ",")
+    t = Replace(t, ";", ",")
+    t = Replace(t, "；", ",")
+    If Trim(t) = "" Then
+        YkSplitList = Array()
+    Else
+        YkSplitList = Split(t, ",")
+    End If
+End Function
+
+Function YkListHas(listStr As String, item As String) As Boolean
+    Dim parts As Variant, i As Long
+    parts = YkSplitList(listStr)
+    For i = LBound(parts) To UBound(parts)
+        If YkSame(CStr(parts(i)), item) Then
+            YkListHas = True
+            Exit Function
+        End If
+    Next i
+    YkListHas = False
+End Function
+
+Function YkParseSvc(s As String, ByRef proto As String, ByRef port As String) As Boolean
+    ' "TCP/22" 形式（数字だけならTCP扱い）をプロトコルとポートに分ける
+    Dim t As String, p As Long
+    t = UCase(YkNorm(s))
+    p = InStr(t, "/")
+    If p > 0 Then
+        proto = Left(t, p - 1)
+        port = Mid(t, p + 1)
+    ElseIf IsNumeric(t) Then
+        proto = "TCP"
+        port = t
+    Else
+        YkParseSvc = False
+        Exit Function
+    End If
+    If (proto <> "TCP" And proto <> "UDP") Or Not IsNumeric(port) Then
+        YkParseSvc = False
+        Exit Function
+    End If
+    port = Format(Val(port), "0")
+    YkParseSvc = True
+End Function
+
+Function YkParseSvcParts(protoRaw As String, portRaw As String, ByRef proto As String, ByRef port As String) As Boolean
+    ' 入力のTCP/UDP列とポート番号列を検証する。
+    ' TCP/UDP列に旧形式の "TCP/22" が入り、ポート列が空の場合も受け付ける。
+    Dim p As String, n As String
+    p = UCase(YkNorm(protoRaw))
+    n = YkNorm(portRaw)
+    If n = "" And InStr(p, "/") > 0 Then
+        YkParseSvcParts = YkParseSvc(p, proto, port)
+        Exit Function
+    End If
+    proto = p
+    port = n
+    If (proto <> "TCP" And proto <> "UDP") Or Not IsNumeric(port) Then
+        YkParseSvcParts = False
+        Exit Function
+    End If
+    If Val(port) < 1 Or Val(port) > 65535 Or Val(port) <> Int(Val(port)) Then
+        YkParseSvcParts = False
+        Exit Function
+    End If
+    port = Format(Val(port), "0")
+    YkParseSvcParts = True
+End Function
+
+Function YkSvcKey(proto As String, port As String) As String
+    YkSvcKey = UCase(proto) & "/" & Format(Val(port), "0")
+End Function
+
+
+Sub YkSetupNamingSheet(ws As Worksheet)
+    ' 命名マスターのダミー初期値を書く。既存値は消さない（空セルだけ）。
+    Dim r As Long
+    YkWriteRC ws, 1, 1, "命名マスター（ダミー値。実値に置換してください。テンプレートを変えると生成名が変わります）", True, True
+    YkWriteRC ws, 2, 1, "使える置換項目: {種類} {拠点番号} {拠点} {系統} {ホスト名} {送信元ゾーン} {宛先ゾーン} {送信元ゾーン略称} {宛先ゾーン略称} {ゾーン略称} {プロトコル} {ポート} {連番} {送信元} {宛先} {サービス}", True, False
+    r = 4
+    YkWriteRC ws, r, 1, "【種類マスター】", True, True: r = r + 1
+    YkWriteRow ws, r, Array("種類", "略称"): r = r + 1
+    YkWriteRow ws, r, Array("アドレスオブジェクト", "A"): r = r + 1
+    YkWriteRow ws, r, Array("アドレスグループ", "AG"): r = r + 1
+    YkWriteRow ws, r, Array("サービスオブジェクト", "S"): r = r + 1
+    YkWriteRow ws, r, Array("サービスグループ", "SG"): r = r + 1
+    YkWriteRow ws, r, Array("ポリシー", "P"): r = r + 2
+    YkWriteRC ws, r, 1, "【拠点マスター】", True, True: r = r + 1
+    YkWriteRow ws, r, Array("拠点", "拠点番号"): r = r + 1
+    YkWriteRow ws, r, Array("00拠点", "50"): r = r + 1
+    YkWriteRow ws, r, Array("01拠点", "51"): r = r + 1
+    YkWriteRow ws, r, Array("02拠点", "52"): r = r + 1
+    YkWriteRow ws, r, Array("03拠点", "53"): r = r + 1
+    YkWriteRow ws, r, Array("04拠点", "54"): r = r + 2
+    YkWriteRC ws, r, 1, "【ゾーン略称マスター】", True, True: r = r + 1
+    YkWriteRow ws, r, Array("ゾーン", "略称"): r = r + 1
+    YkWriteRow ws, r, Array("ZONE-A", "A"): r = r + 1
+    YkWriteRow ws, r, Array("ZONE-B", "B"): r = r + 1
+    YkWriteRow ws, r, Array("ZONE-Q", "Q"): r = r + 2
+    YkWriteRC ws, r, 1, "【既定ゾーン】", True, True: r = r + 1
+    YkWriteRow ws, r, Array("項目", "ゾーン"): r = r + 1
+    YkWriteRow ws, r, Array("送信元ゾーン", "ZONE-A"): r = r + 1
+    YkWriteRow ws, r, Array("宛先ゾーン", "ZONE-B"): r = r + 2
+    YkWriteRC ws, r, 1, "【命名テンプレート】", True, True: r = r + 1
+    YkWriteRow ws, r, Array("種類", "テンプレート"): r = r + 1
+    YkWriteRow ws, r, Array("アドレスオブジェクト", "{種類}_{拠点番号}_{ホスト名}_V4"): r = r + 1
+    YkWriteRow ws, r, Array("アドレスグループ", "{種類}_{拠点番号}_{ホスト名}_V4"): r = r + 1
+    YkWriteRow ws, r, Array("サービスオブジェクト", "{種類}_{プロトコル}_{ポート}"): r = r + 1
+    YkWriteRow ws, r, Array("サービスグループ", "{種類}_{プロトコル}_{ポート}"): r = r + 1
+    YkWriteRow ws, r, Array("ポリシー", "{種類}_{拠点番号}_{送信元ゾーン略称}_{宛先ゾーン略称}_{ホスト名}_{連番}")
+    YkSetWidth ws, "A", 28
+    YkSetWidth ws, "B", 72
+    YkSetWidth ws, "C", 24
+End Sub
+
+Sub YkLoadNaming(ws As Worksheet)
+    Dim r As Long, marker As String, kind As String, v1 As String, v2 As String
+    YkNM_TypeCnt = 0: YkNM_SiteCnt = 0: YkNM_ZoneCnt = 0: YkNM_TmplCnt = 0
+    YkNM_SrcZone = "ZONE-A": YkNM_DstZone = "ZONE-B"
+    kind = ""
+    For r = 1 To 2000
+        marker = YkCellText(ws.Cells(r, 1))
+        If Left(marker, 1) = "【" Then
+            If InStr(marker, "種類マスター") > 0 Then
+                kind = "TYPE"
+            ElseIf InStr(marker, "拠点マスター") > 0 Then
+                kind = "SITE"
+            ElseIf InStr(marker, "ゾーン略称マスター") > 0 Then
+                kind = "ZONE"
+            ElseIf InStr(marker, "既定ゾーン") > 0 Then
+                kind = "DEFZONE"
+            ElseIf InStr(marker, "命名テンプレート") > 0 Then
+                kind = "TMPL"
+            Else
+                kind = ""
+            End If
+            r = r + 1
+        ElseIf marker = "" Then
+            kind = ""
+        Else
+            v1 = marker
+            v2 = YkCellText(ws.Cells(r, 2))
+            If kind = "TYPE" And v2 <> "" And YkNM_TypeCnt < 100 Then
+                YkNM_TypeCnt = YkNM_TypeCnt + 1
+                YkNM_TypeName(YkNM_TypeCnt) = v1: YkNM_TypeCode(YkNM_TypeCnt) = v2
+            ElseIf kind = "SITE" And v2 <> "" And YkNM_SiteCnt < 500 Then
+                YkNM_SiteCnt = YkNM_SiteCnt + 1
+                YkNM_SiteName(YkNM_SiteCnt) = v1: YkNM_SiteCode(YkNM_SiteCnt) = v2
+            ElseIf kind = "ZONE" And v2 <> "" And YkNM_ZoneCnt < 500 Then
+                YkNM_ZoneCnt = YkNM_ZoneCnt + 1
+                YkNM_ZoneName(YkNM_ZoneCnt) = v1: YkNM_ZoneCode(YkNM_ZoneCnt) = v2
+            ElseIf kind = "DEFZONE" And v2 <> "" Then
+                If v1 = "送信元ゾーン" Then YkNM_SrcZone = v2
+                If v1 = "宛先ゾーン" Then YkNM_DstZone = v2
+            ElseIf kind = "TMPL" And v2 <> "" And YkNM_TmplCnt < 100 Then
+                YkNM_TmplCnt = YkNM_TmplCnt + 1
+                YkNM_TmplKind(YkNM_TmplCnt) = v1: YkNM_TmplText(YkNM_TmplCnt) = v2
+            End If
+        End If
+    Next r
+End Sub
+
+Function YkCleanNamePart(s As String) As String
+    ' 名前に使いにくい文字を除く／置換する（空白・#・スラッシュ等）
+    Dim t As String
+    t = Trim(s)
+    t = Replace(t, " ", "_")
+    t = Replace(t, "　", "_")
+    t = Replace(t, "#", "")
+    t = Replace(t, "/", "_")
+    t = Replace(t, "\", "_")
+    t = Replace(t, ":", "_")
+    t = Replace(t, ";", "_")
+    t = Replace(t, ",", "_")
+    t = Replace(t, "、", "_")
+    YkCleanNamePart = t
+End Function
+
+Function YkKindCode(kind As String) As String
+    Dim i As Long
+    For i = 1 To YkNM_TypeCnt
+        If YkSame(YkNM_TypeName(i), kind) Then
+            YkKindCode = YkNM_TypeCode(i): Exit Function
+        End If
+    Next i
+    Select Case kind
+        Case "アドレスオブジェクト": YkKindCode = "A"
+        Case "アドレスグループ": YkKindCode = "AG"
+        Case "サービスオブジェクト": YkKindCode = "S"
+        Case "サービスグループ": YkKindCode = "SG"
+        Case "ポリシー": YkKindCode = "P"
+        Case Else: YkKindCode = YkCleanNamePart(kind)
+    End Select
+End Function
+
+Function YkSiteCode(site As String) As String
+    Dim i As Long
+    For i = 1 To YkNM_SiteCnt
+        If YkSame(YkNM_SiteName(i), site) Then
+            YkSiteCode = YkNM_SiteCode(i): Exit Function
+        End If
+    Next i
+    YkSiteCode = YkCleanNamePart(site)
+End Function
+
+Function YkZoneCode(zone As String) As String
+    Dim i As Long
+    For i = 1 To YkNM_ZoneCnt
+        If YkSame(YkNM_ZoneName(i), zone) Then
+            YkZoneCode = YkNM_ZoneCode(i): Exit Function
+        End If
+    Next i
+    YkZoneCode = YkCleanNamePart(zone)
+End Function
+
+Function YkTemplate(kind As String) As String
+    Dim i As Long
+    For i = 1 To YkNM_TmplCnt
+        If YkSame(YkNM_TmplKind(i), kind) Then
+            YkTemplate = YkNM_TmplText(i): Exit Function
+        End If
+    Next i
+    Select Case kind
+        Case "サービスオブジェクト", "サービスグループ"
+            YkTemplate = "{種類}_{プロトコル}_{ポート}"
+        Case "ポリシー"
+            YkTemplate = "{種類}_{拠点番号}_{送信元ゾーン略称}_{宛先ゾーン略称}_{ホスト名}_{連番}"
+        Case Else
+            YkTemplate = "{種類}_{拠点番号}_{ホスト名}_V4"
+    End Select
+End Function
+
+Function YkHostFallback(device As String, ip As String) As String
+    Dim p As Long
+    If Trim(device) <> "" Then
+        YkHostFallback = device
+    Else
+        p = InStrRev(ip, ".")
+        If p > 0 Then
+            YkHostFallback = "HOST" & Mid(ip, p + 1)
+        Else
+            YkHostFallback = "HOST"
+        End If
+    End If
+End Function
+
+Function YkGeneratedName(kind As String, sys As String, site As String, host As String, _
+                         proto As String, port As String, seq As Long, _
+                         srcName As String, dstName As String, svc As String) As String
+    Dim t As String
+    t = YkTemplate(kind)
+    t = Replace(t, "{種類}", YkCleanNamePart(YkKindCode(kind)))
+    t = Replace(t, "{拠点番号}", YkCleanNamePart(YkSiteCode(site)))
+    t = Replace(t, "{拠点}", YkCleanNamePart(site))
+    t = Replace(t, "{系統}", YkCleanNamePart(sys))
+    t = Replace(t, "{ホスト名}", YkCleanNamePart(host))
+    t = Replace(t, "{送信元ゾーン略称}", YkCleanNamePart(YkZoneCode(YkNM_SrcZone)))
+    t = Replace(t, "{宛先ゾーン略称}", YkCleanNamePart(YkZoneCode(YkNM_DstZone)))
+    t = Replace(t, "{ゾーン略称}", YkCleanNamePart(YkZoneCode(YkNM_SrcZone)))
+    t = Replace(t, "{送信元ゾーン}", YkCleanNamePart(YkNM_SrcZone))
+    t = Replace(t, "{宛先ゾーン}", YkCleanNamePart(YkNM_DstZone))
+    t = Replace(t, "{プロトコル}", UCase(YkCleanNamePart(proto)))
+    t = Replace(t, "{ポート}", YkCleanNamePart(port))
+    t = Replace(t, "{連番}", Format(seq, "000"))
+    t = Replace(t, "{送信元}", YkCleanNamePart(srcName))
+    t = Replace(t, "{宛先}", YkCleanNamePart(dstName))
+    t = Replace(t, "{サービス}", YkCleanNamePart(Replace(svc, "/", "_")))
+    YkGeneratedName = t
+End Function
+
+Sub YkLoadDb(ws As Worksheet)
+    ' DBシートの5ブロック（【…】見出しの下）を読み込む。
+    ' 各ブロックは見出し行の次が列名、その次からデータ、空行で終わり。
+    Dim r As Long, marker As String, kind As String
+    YkAO_Cnt = 0: YkAG_Cnt = 0: YkSO_Cnt = 0: YkSG_Cnt = 0: YkEP_Cnt = 0
+    kind = ""
+    For r = 1 To 5000
+        marker = YkCellText(ws.Cells(r, 1))
+        If Left(marker, 1) = "【" Then
+            If InStr(marker, "アドレスオブジェクト") > 0 Then
+                kind = "AO"
+            ElseIf InStr(marker, "アドレスグループ") > 0 Then
+                kind = "AG"
+            ElseIf InStr(marker, "サービスオブジェクト") > 0 Then
+                kind = "SO"
+            ElseIf InStr(marker, "サービスグループ") > 0 Then
+                kind = "SG"
+            ElseIf InStr(marker, "既存ポリシー") > 0 Then
+                kind = "EP"
+            Else
+                kind = ""
+            End If
+            r = r + 1   ' 列名の行を飛ばす
+        ElseIf marker = "" Then
+            kind = ""
+        ElseIf kind = "AO" And YkAO_Cnt < 5000 Then
+            YkAO_Cnt = YkAO_Cnt + 1
+            YkAO_Sys(YkAO_Cnt) = marker
+            YkAO_Site(YkAO_Cnt) = YkCellText(ws.Cells(r, 2))
+            YkAO_Name(YkAO_Cnt) = YkCellText(ws.Cells(r, 3))
+            YkAO_IP(YkAO_Cnt) = YkNormIP(YkCellText(ws.Cells(r, 4)))
+        ElseIf kind = "AG" And YkAG_Cnt < 2000 Then
+            YkAG_Cnt = YkAG_Cnt + 1
+            YkAG_Sys(YkAG_Cnt) = marker
+            YkAG_Site(YkAG_Cnt) = YkCellText(ws.Cells(r, 2))
+            YkAG_Name(YkAG_Cnt) = YkCellText(ws.Cells(r, 3))
+            YkAG_Mem(YkAG_Cnt) = YkCellText(ws.Cells(r, 4))
+        ElseIf kind = "SO" And YkSO_Cnt < 2000 Then
+            YkSO_Cnt = YkSO_Cnt + 1
+            YkSO_Sys(YkSO_Cnt) = marker
+            YkSO_Name(YkSO_Cnt) = YkCellText(ws.Cells(r, 2))
+            YkSO_Proto(YkSO_Cnt) = UCase(YkNorm(YkCellText(ws.Cells(r, 3))))
+            YkSO_Port(YkSO_Cnt) = Format(Val(YkCellText(ws.Cells(r, 4))), "0")
+        ElseIf kind = "SG" And YkSG_Cnt < 2000 Then
+            YkSG_Cnt = YkSG_Cnt + 1
+            YkSG_Sys(YkSG_Cnt) = marker
+            YkSG_Name(YkSG_Cnt) = YkCellText(ws.Cells(r, 2))
+            YkSG_Mem(YkSG_Cnt) = YkCellText(ws.Cells(r, 3))
+        ElseIf kind = "EP" And YkEP_Cnt < 5000 Then
+            YkEP_Cnt = YkEP_Cnt + 1
+            YkEP_Sys(YkEP_Cnt) = marker
+            YkEP_Site(YkEP_Cnt) = YkCellText(ws.Cells(r, 2))
+            YkEP_Name(YkEP_Cnt) = YkCellText(ws.Cells(r, 3))
+            YkEP_Src(YkEP_Cnt) = YkCellText(ws.Cells(r, 4))
+            YkEP_Dst(YkEP_Cnt) = YkCellText(ws.Cells(r, 5))
+            YkEP_Svc(YkEP_Cnt) = YkCellText(ws.Cells(r, 6))
+        End If
+    Next r
+End Sub
+
+Function YkAddrNameOf(sys As String, site As String, ip As String) As String
+    ' 系統＋拠点＋IPからアドレスオブジェクト名を引く。無ければ空。
+    Dim i As Long
+    For i = 1 To YkAO_Cnt
+        If YkSame(YkAO_Sys(i), sys) And YkSame(YkAO_Site(i), site) And YkSame(YkAO_IP(i), ip) Then
+            YkAddrNameOf = YkAO_Name(i)
+            Exit Function
+        End If
+    Next i
+    YkAddrNameOf = ""
+End Function
+
+Function YkAddrInGroup(sys As String, site As String, groupName As String, addrName As String, depth As Long) As Boolean
+    ' アドレスグループ（入れ子含む）にアドレスオブジェクトが含まれるか
+    Dim i As Long, parts As Variant, j As Long, mem As String
+    If depth > 5 Then
+        YkAddrInGroup = False
+        Exit Function
+    End If
+    For i = 1 To YkAG_Cnt
+        If YkSame(YkAG_Sys(i), sys) And YkSame(YkAG_Site(i), site) And YkSame(YkAG_Name(i), groupName) Then
+            parts = YkSplitList(YkAG_Mem(i))
+            For j = LBound(parts) To UBound(parts)
+                mem = Trim(CStr(parts(j)))
+                If YkSame(mem, addrName) Then
+                    YkAddrInGroup = True
+                    Exit Function
+                End If
+                If YkAddrInGroup(sys, site, mem, addrName, depth + 1) Then
+                    YkAddrInGroup = True
+                    Exit Function
+                End If
+            Next j
+        End If
+    Next i
+    YkAddrInGroup = False
+End Function
+
+Function YkAddrCovered(sys As String, site As String, field As String, addrName As String, ip As String) As Boolean
+    ' 既存ポリシーの送信元/宛先欄（オブジェクト名・グループ名・IP）が対象を含むか
+    Dim parts As Variant, i As Long, f As String
+    parts = YkSplitList(field)
+    For i = LBound(parts) To UBound(parts)
+        f = Trim(CStr(parts(i)))
+        If YkSame(f, addrName) Or YkSame(YkNormIP(f), ip) Then
+            YkAddrCovered = True
+            Exit Function
+        End If
+        If YkAddrInGroup(sys, site, f, addrName, 0) Then
+            YkAddrCovered = True
+            Exit Function
+        End If
+    Next i
+    YkAddrCovered = False
+End Function
+
+Function YkSvcObjKey(sys As String, name As String) As String
+    ' サービスオブジェクト名 → "TCP/22" 形式。無ければ空。
+    Dim i As Long
+    For i = 1 To YkSO_Cnt
+        If YkSame(YkSO_Sys(i), sys) And YkSame(YkSO_Name(i), name) Then
+            YkSvcObjKey = YkSvcKey(YkSO_Proto(i), YkSO_Port(i))
+            Exit Function
+        End If
+    Next i
+    YkSvcObjKey = ""
+End Function
+
+Function YkSvcCovered(sys As String, field As String, svcKey As String, depth As Long) As Boolean
+    ' 既存ポリシーのサービス欄（オブジェクト名・グループ名・TCP/22）が対象を含むか
+    Dim parts As Variant, i As Long, f As String, proto As String, port As String
+    Dim j As Long, memParts As Variant
+    If depth > 5 Then
+        YkSvcCovered = False
+        Exit Function
+    End If
+    parts = YkSplitList(field)
+    For i = LBound(parts) To UBound(parts)
+        f = Trim(CStr(parts(i)))
+        If YkSame(YkSvcObjKey(sys, f), svcKey) Then
+            YkSvcCovered = True
+            Exit Function
+        End If
+        If YkParseSvc(f, proto, port) Then
+            If YkSame(YkSvcKey(proto, port), svcKey) Then
+                YkSvcCovered = True
+                Exit Function
+            End If
+        End If
+        ' サービスグループなら中身を展開
+        For j = 1 To YkSG_Cnt
+            If YkSame(YkSG_Sys(j), sys) And YkSame(YkSG_Name(j), f) Then
+                If YkSvcCovered(sys, YkSG_Mem(j), svcKey, depth + 1) Then
+                    YkSvcCovered = True
+                    Exit Function
+                End If
+            End If
+        Next j
+    Next i
+    YkSvcCovered = False
+End Function
+
+Function YkMake(showMsg As Boolean) As Boolean
+    ' 入力を集約・判定して「出力」シートに書き出す
+    Dim wsIn As Worksheet, wsDb As Worksheet, wsOut As Worksheet, wsName As Worksheet
+    Dim lastRow As Long, r As Long, c As Long, tmpRow As Long
+    Dim sys As String, site As String, device As String, srcIP As String, dstIP As String
+    Dim protoRaw As String, portRaw As String
+    Dim proto As String, port As String, svcKey As String
+    Dim srcName As String, dstName As String, srcReg As Boolean, dstReg As Boolean
+    Dim srcOut As String, dstOut As String
+    Dim inCnt As Long, dupCnt As Long, errRows As String
+    ' 集約結果
+    Dim aggSys(1 To 2000) As String, aggSite(1 To 2000) As String, aggDevice(1 To 2000) As String
+    Dim aggSrc(1 To 2000) As String, aggSrcIP(1 To 2000) As String
+    Dim aggDst(1 To 2000) As String, aggDstIP(1 To 2000) As String, aggSvc(1 To 2000) As String
+    Dim aggSrcOut(1 To 2000) As String, aggDstOut(1 To 2000) As String
+    Dim aggSrcReg(1 To 2000) As Boolean, aggDstReg(1 To 2000) As Boolean
+    Dim aggCnt As Long, found As Long, i As Long
+    ' 判定結果
+    Dim polName(1 To 2000) As String, polKubun(1 To 2000) As String, polJudge(1 To 2000) As String
+    Dim newCnt As Long, existCnt As Long, newSeq As Long
+    Dim e As Long, svcParts As Variant, covered As Long, totalSvc As Long
+    Dim fullHit As String, partHit As String
+    ' オブジェクト一覧
+    Dim objKind(1 To 4000) As String, objSys(1 To 4000) As String, objSite(1 To 4000) As String
+    Dim objName(1 To 4000) As String, objBody(1 To 4000) As String, objKubun(1 To 4000) As String
+    Dim objCnt As Long
+    Dim outRow As Long, ok As Boolean, stepName As String
+
+    On Error Resume Next
+    YkLastErr = ""
+    stepName = "シート確認"
+    Set wsIn = YkSheet("入力", False)
+    Set wsDb = YkSheet("DB", False)
+    Set wsOut = YkSheet("出力", False)
+    Set wsName = YkSheet("命名マスター", True)
+    If wsIn Is Nothing Or wsDb Is Nothing Or wsOut Is Nothing Then
+        If showMsg Then YkMsg "「入力」「DB」「出力」シートがそろっていません。" & vbCrLf & _
+                              "Alt+F8 → SetupYoukenSystem を先に実行してください。"
+        YkMake = False
+        Exit Function
+    End If
+
+    stepName = "DB・命名マスター読み込み"
+    YkLoadDb wsDb
+    If Not wsName Is Nothing Then
+        YkSetupNamingSheet wsName
+        YkLoadNaming wsName
+    Else
+        YkNM_TypeCnt = 0: YkNM_SiteCnt = 0: YkNM_ZoneCnt = 0: YkNM_TmplCnt = 0
+        YkNM_SrcZone = "ZONE-A": YkNM_DstZone = "ZONE-B"
+    End If
+
+    stepName = "入力読み込み・集約"
+    lastRow = 1
+    For c = 1 To 7
+        tmpRow = wsIn.Cells(wsIn.Rows.Count, c).End(xlUp).Row
+        If Err.Number <> 0 Then
+            Err.Clear
+            tmpRow = 1
+        End If
+        If tmpRow > lastRow Then lastRow = tmpRow
+    Next c
+    If lastRow > 5000 Then lastRow = 5000
+
+    aggCnt = 0: inCnt = 0: dupCnt = 0: errRows = ""
+    For r = 2 To lastRow
+        sys = YkCellText(wsIn.Cells(r, 1))
+        site = YkCellText(wsIn.Cells(r, 2))
+        device = YkCellText(wsIn.Cells(r, 3))
+        srcIP = YkNormIP(YkCellText(wsIn.Cells(r, 4)))
+        dstIP = YkNormIP(YkCellText(wsIn.Cells(r, 5)))
+        protoRaw = YkCellText(wsIn.Cells(r, 6))
+        portRaw = YkCellText(wsIn.Cells(r, 7))
+        If sys = "" And site = "" And device = "" And srcIP = "" And dstIP = "" And protoRaw = "" And portRaw = "" Then
+            ' 空行は飛ばす
+        ElseIf sys = "" Or site = "" Or srcIP = "" Or dstIP = "" Or Not YkParseSvcParts(protoRaw, portRaw, proto, port) Then
+            errRows = errRows & r & "行 "
+        Else
+            inCnt = inCnt + 1
+            svcKey = YkSvcKey(proto, port)
+            srcName = YkAddrNameOf(sys, site, srcIP)
+            srcReg = (srcName <> "")
+            If Not srcReg Then srcName = srcIP
+            dstName = YkAddrNameOf(sys, site, dstIP)
+            dstReg = (dstName <> "")
+            If Not dstReg Then dstName = dstIP
+            If srcReg Then
+                srcOut = srcName
+            Else
+                srcOut = YkGeneratedName("アドレスオブジェクト", sys, site, YkHostFallback(device, srcIP), proto, port, 1, srcName, dstName, svcKey)
+            End If
+            If dstReg Then
+                dstOut = dstName
+            Else
+                dstOut = YkGeneratedName("アドレスオブジェクト", sys, site, YkHostFallback("", dstIP), proto, port, 1, srcName, dstName, svcKey)
+            End If
+            found = 0
+            For i = 1 To aggCnt
+                If YkSame(aggSys(i), sys) And YkSame(aggSite(i), site) And YkSame(aggDevice(i), device) And YkSame(aggSrc(i), srcName) And YkSame(aggDst(i), dstName) Then
+                    found = i
+                    Exit For
+                End If
+            Next i
+            If found = 0 Then
+                If aggCnt < 2000 Then
+                    aggCnt = aggCnt + 1
+                    aggSys(aggCnt) = sys
+                    aggSite(aggCnt) = site
+                    aggDevice(aggCnt) = device
+                    aggSrc(aggCnt) = srcName: aggSrcIP(aggCnt) = srcIP: aggSrcReg(aggCnt) = srcReg
+                    aggDst(aggCnt) = dstName: aggDstIP(aggCnt) = dstIP: aggDstReg(aggCnt) = dstReg
+                    aggSrcOut(aggCnt) = srcOut: aggDstOut(aggCnt) = dstOut
+                    aggSvc(aggCnt) = svcKey
+                End If
+            ElseIf YkListHas(aggSvc(found), svcKey) Then
+                dupCnt = dupCnt + 1   ' 重複行は1つにする
+            Else
+                aggSvc(found) = aggSvc(found) & "," & svcKey
+            End If
+        End If
+    Next r
+
+    If aggCnt = 0 Then
+        If showMsg Then YkMsg "入力データがありません。" & vbCrLf & _
+                              "「入力」シートのA2から、系統・拠点・機器・送信元IP・宛先IP・TCP/UDP・ポート番号を貼ってください。" & _
+                              IIf(errRows <> "", vbCrLf & "読めなかった行: " & errRows, "")
+        YkMake = False
+        Exit Function
+    End If
+
+    stepName = "既存ポリシー判定"
+    newCnt = 0: existCnt = 0: newSeq = 0
+    For i = 1 To aggCnt
+        fullHit = "": partHit = ""
+        svcParts = YkSplitList(aggSvc(i))
+        totalSvc = UBound(svcParts) - LBound(svcParts) + 1
+        For e = 1 To YkEP_Cnt
+            If YkSame(YkEP_Sys(e), aggSys(i)) And YkSame(YkEP_Site(e), aggSite(i)) Then
+                If YkAddrCovered(aggSys(i), aggSite(i), YkEP_Src(e), aggSrc(i), aggSrcIP(i)) And _
+                   YkAddrCovered(aggSys(i), aggSite(i), YkEP_Dst(e), aggDst(i), aggDstIP(i)) Then
+                    covered = 0
+                    For c = LBound(svcParts) To UBound(svcParts)
+                        If YkSvcCovered(aggSys(i), YkEP_Svc(e), Trim(CStr(svcParts(c))), 0) Then
+                            covered = covered + 1
+                        End If
+                    Next c
+                    If covered = totalSvc And fullHit = "" Then fullHit = YkEP_Name(e)
+                    If covered > 0 And covered < totalSvc And partHit = "" Then partHit = YkEP_Name(e)
+                End If
+            End If
+        Next e
+        If fullHit <> "" Then
+            existCnt = existCnt + 1
+            polName(i) = fullHit
+            polKubun(i) = "既存"
+            polJudge(i) = "既存の" & fullHit & "に含まれてます"
+        Else
+            newCnt = newCnt + 1
+            newSeq = newSeq + 1
+            polName(i) = YkGeneratedName("ポリシー", aggSys(i), aggSite(i), YkHostFallback(aggDevice(i), aggSrcIP(i)), "", "", newSeq, aggSrcOut(i), aggDstOut(i), aggSvc(i))
+            polKubun(i) = "新規"
+            If partHit <> "" Then
+                polJudge(i) = "新規（一部は既存の" & partHit & "に含まれてます）"
+            Else
+                polJudge(i) = "新規"
+            End If
+        End If
+    Next i
+
+    stepName = "オブジェクト一覧作成"
+    objCnt = 0
+    ' アドレスオブジェクト（送信元・宛先で使ったもの）
+    For i = 1 To aggCnt
+        objCnt = YkAddObj(objKind, objSys, objSite, objName, objBody, objKubun, objCnt, _
+                          "アドレスオブジェクト", aggSys(i), aggSite(i), aggSrcOut(i), aggSrcIP(i), _
+                          IIf(aggSrcReg(i), "既存", "新規"))
+        objCnt = YkAddObj(objKind, objSys, objSite, objName, objBody, objKubun, objCnt, _
+                          "アドレスオブジェクト", aggSys(i), aggSite(i), aggDstOut(i), aggDstIP(i), _
+                          IIf(aggDstReg(i), "既存", "新規"))
+    Next i
+    ' アドレスグループ（使ったオブジェクトを含むもの）
+    For e = 1 To YkAG_Cnt
+        For i = 1 To aggCnt
+            If YkSame(YkAG_Sys(e), aggSys(i)) And YkSame(YkAG_Site(e), aggSite(i)) Then
+                If YkAddrInGroup(aggSys(i), aggSite(i), YkAG_Name(e), aggSrc(i), 0) Or _
+                   YkAddrInGroup(aggSys(i), aggSite(i), YkAG_Name(e), aggDst(i), 0) Then
+                    objCnt = YkAddObj(objKind, objSys, objSite, objName, objBody, objKubun, objCnt, _
+                                      "アドレスグループ", YkAG_Sys(e), YkAG_Site(e), YkAG_Name(e), YkAG_Mem(e), "既存")
+                    Exit For
+                End If
+            End If
+        Next i
+    Next e
+    ' サービスオブジェクト（使ったサービス）
+    For i = 1 To aggCnt
+        svcParts = YkSplitList(aggSvc(i))
+        For c = LBound(svcParts) To UBound(svcParts)
+            svcKey = Trim(CStr(svcParts(c)))
+            objCnt = YkAddSvcObj(objKind, objSys, objSite, objName, objBody, objKubun, objCnt, aggSys(i), aggSite(i), aggDevice(i), svcKey)
+        Next c
+    Next i
+    ' サービスグループ（使ったサービスオブジェクトを含むもの）
+    For e = 1 To YkSG_Cnt
+        For i = 1 To objCnt
+            If objKind(i) = "サービスオブジェクト" And YkSame(objSys(i), YkSG_Sys(e)) Then
+                If YkListHas(YkSG_Mem(e), objName(i)) Then
+                    objCnt = YkAddObj(objKind, objSys, objSite, objName, objBody, objKubun, objCnt, _
+                                      "サービスグループ", YkSG_Sys(e), "", YkSG_Name(e), YkSG_Mem(e), "既存")
+                    Exit For
+                End If
+            End If
+        Next i
+    Next e
+
+    stepName = "出力書き込み"
+    If wsOut.ProtectContents Then
+        If showMsg Then YkMsg "「出力」シートが保護されているので書き込めません。" & vbCrLf & _
+                              "発生箇所: 出力書き込み / シート保護を解除してください。"
+        YkMake = False
+        Exit Function
+    End If
+    wsOut.Range("A1:I2000").ClearContents
+    Err.Clear
+
+    ok = True
+    outRow = 1
+    ok = YkWriteRC(wsOut, outRow, 1, "オブジェクト一覧", False, True) And ok
+    outRow = 2
+    ok = YkWriteRC(wsOut, outRow, 1, "種類", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 2, "系統", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 3, "拠点", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 4, "名前", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 5, "中身・IP", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 6, "区分", False, True) And ok
+    For i = 1 To objCnt
+        outRow = outRow + 1
+        ok = YkWriteRC(wsOut, outRow, 1, objKind(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 2, objSys(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 3, objSite(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 4, objName(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 5, objBody(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 6, objKubun(i), False, False) And ok
+    Next i
+
+    outRow = outRow + 2
+    ok = YkWriteRC(wsOut, outRow, 1, "ポリシー一覧", False, True) And ok
+    outRow = outRow + 1
+    ok = YkWriteRC(wsOut, outRow, 1, "系統", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 2, "拠点", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 3, "機器", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 4, "ポリシー名", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 5, "送信元", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 6, "宛先", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 7, "サービス", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 8, "区分", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 9, "判定", False, True) And ok
+    For i = 1 To aggCnt
+        outRow = outRow + 1
+        ok = YkWriteRC(wsOut, outRow, 1, aggSys(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 2, aggSite(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 3, aggDevice(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 4, polName(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 5, aggSrcOut(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 6, aggDstOut(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 7, Replace(aggSvc(i), ",", ", "), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 8, polKubun(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 9, polJudge(i), False, False) And ok
+    Next i
+
+    If Not ok Then
+        If showMsg Then YkMsg "出力の一部を書き込めませんでした。" & vbCrLf & _
+                              "発生箇所: " & stepName & " / " & YkLastErr & vbCrLf & _
+                              "シート保護や結合セルを確認してください。"
+        YkMake = False
+        Exit Function
+    End If
+
+    wsOut.Activate
+    Err.Clear
+    If showMsg Then
+        YkMsg "できました。入力" & inCnt & "行 → 集約" & aggCnt & "件" & _
+              "（重複" & dupCnt & "件削除）、新規" & newCnt & "件・既存" & existCnt & "件。" & _
+              IIf(errRows <> "", vbCrLf & "読めなかった行: " & errRows, "")
+    End If
+    YkMake = True
+End Function
+
+Function YkAddObj(objKind() As String, objSys() As String, objSite() As String, objName() As String, _
+                  objBody() As String, objKubun() As String, objCnt As Long, _
+                  kind As String, sys As String, site As String, nm As String, body As String, kubun As String) As Long
+    ' オブジェクト一覧に重複なく1件追加し、新しい件数を返す
+    Dim i As Long
+    For i = 1 To objCnt
+        If objKind(i) = kind And YkSame(objSys(i), sys) And YkSame(objSite(i), site) And YkSame(objName(i), nm) Then
+            YkAddObj = objCnt
+            Exit Function
+        End If
+    Next i
+    If objCnt >= 4000 Then
+        YkAddObj = objCnt
+        Exit Function
+    End If
+    objCnt = objCnt + 1
+    objKind(objCnt) = kind
+    objSys(objCnt) = sys
+    objSite(objCnt) = site
+    objName(objCnt) = nm
+    objBody(objCnt) = body
+    objKubun(objCnt) = kubun
+    YkAddObj = objCnt
+End Function
+
+Function YkAddSvcObj(objKind() As String, objSys() As String, objSite() As String, objName() As String, _
+                     objBody() As String, objKubun() As String, objCnt As Long, _
+                     sys As String, site As String, device As String, svcKey As String) As Long
+    ' サービス（TCP/22形式）に対応するサービスオブジェクトを一覧に追加
+    Dim i As Long, nm As String, kubun As String, proto As String, port As String
+    nm = ""
+    For i = 1 To YkSO_Cnt
+        If YkSame(YkSO_Sys(i), sys) And YkSame(YkSvcKey(YkSO_Proto(i), YkSO_Port(i)), svcKey) Then
+            nm = YkSO_Name(i)
+            Exit For
+        End If
+    Next i
+    If nm = "" Then
+        If YkParseSvc(svcKey, proto, port) Then
+            nm = YkGeneratedName("サービスオブジェクト", sys, site, device, proto, port, 1, "", "", svcKey)
+        Else
+            nm = "SVC-" & Replace(svcKey, "/", "-")
+        End If
+        kubun = "新規"
+    Else
+        kubun = "既存"
+    End If
+    YkAddSvcObj = YkAddObj(objKind, objSys, objSite, objName, objBody, objKubun, objCnt, _
+                           "サービスオブジェクト", sys, "", nm, svcKey, kubun)
+End Function
+
+Sub MakeYoukenPolicy()
+    ' 「ポリシーを作成」ボタン用
+    On Error GoTo ErrH
+    YkMake True
+    Exit Sub
+ErrH:
+    YkMsg "ポリシー作成でエラーになりました。" & vbCrLf & _
+          "発生箇所: ポリシー作成 / エラー" & Err.Number & ": " & Err.Description
+End Sub
+
+Sub YkDeleteAllButtons(ws As Worksheet)
+    ' シート上の古いボタンを全削除する（削除できない環境では無限ループしない）
+    Dim guard As Long
+    On Error Resume Next
+    ws.Shapes("YoukenButton").Delete   ' 図形ボタン（xlsm同梱分）も消す
+    Err.Clear
+    guard = 0
+    Do While ws.Buttons.Count > 0 And guard < 50
+        ws.Buttons(1).Delete
+        If Err.Number <> 0 Then
+            Err.Clear
+            Exit Do
+        End If
+        guard = guard + 1
+    Loop
+    Err.Clear
+End Sub
+
+Function YkAddButton(ws As Worksheet) As Boolean
+    Dim btn As Button, anchor As Range
+    On Error Resume Next
+    Set anchor = ws.Range("I3")
+    Set btn = ws.Buttons.Add(anchor.Left, anchor.Top, 180, 36)
+    If Err.Number <> 0 Or btn Is Nothing Then
+        YkNoteErr "ボタン作成（ポリシーを作成）", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        YkAddButton = False
+        Exit Function
+    End If
+    btn.Caption = "ポリシーを作成"
+    Err.Clear
+    btn.OnAction = "MakeYoukenPolicy"
+    If Err.Number <> 0 Then
+        YkNoteErr "ボタン接続（ポリシーを作成）", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        YkAddButton = False
+        Exit Function
+    End If
+    YkAddButton = True
+End Function
+
+Sub YkWriteRow(ws As Worksheet, r As Long, vals As Variant)
+    ' ダミー行を書く（空のセルにだけ。既存値は消さない）
+    Dim i As Long
+    For i = LBound(vals) To UBound(vals)
+        YkWriteRC ws, r, i - LBound(vals) + 1, CStr(vals(i)), True, False
+    Next i
+End Sub
+
+Sub SetupYoukenSystem()
+    Dim stepName As String, wsIn As Worksheet, wsDb As Worksheet, wsOut As Worksheet, wsName As Worksheet
+    Dim btnOk As Boolean, r As Long
+    On Error GoTo ErrH
+    YkLastErr = ""
+
+    stepName = "入力シート作成"
+    Set wsIn = YkSheet("入力", True)
+    If wsIn Is Nothing Then
+        YkMsg "「入力」シートを用意できませんでした。" & vbCrLf & _
+              "詳細: " & YkLastErr & vbCrLf & _
+              "ブックのシート構成が保護されていないか確認してください。既存データは変更していません。"
+        Exit Sub
+    End If
+    YkWriteRC wsIn, 1, 1, "系統", True, True
+    YkWriteRC wsIn, 1, 2, "拠点", True, True
+    YkWriteRC wsIn, 1, 3, "機器", True, True
+    YkWriteRC wsIn, 1, 4, "送信元IP", True, True
+    YkWriteRC wsIn, 1, 5, "宛先IP", True, True
+    YkWriteRC wsIn, 1, 6, "TCP/UDP", True, True
+    YkWriteRC wsIn, 1, 7, "ポート番号", True, True
+    YkWriteRC wsIn, 1, 9, "要件表をA2からそのまま貼って「ポリシーを作成」を押してください。列は固定（系統/拠点/機器/送信元IP/宛先IP/TCP/UDP/ポート番号）。系統名・拠点名は変更可能で、入力とDBで同じ名前にしてください。下はダミー値です。", True, False
+    ' ダミー入力: A系統（既存ヒット・重複・ポート集約・グループ経由・一部既存・未登録IP・新規）＋B系統＋C系統＋その他系統
+    YkWriteRow wsIn, 2, Array("A系統", "00拠点", "なになに機器#1", "192.0.2.11", "192.0.2.12", "TCP", "22")
+    YkWriteRow wsIn, 3, Array("A系統", "00拠点", "なになに機器#1", "192.0.2.11", "192.0.2.12", "TCP", "22")
+    YkWriteRow wsIn, 4, Array("A系統", "00拠点", "なになに機器#1", "192.0.2.11", "192.0.2.13", "TCP", "443")
+    YkWriteRow wsIn, 5, Array("A系統", "00拠点", "なになに機器#1", "192.0.2.11", "192.0.2.13", "TCP", "22")
+    YkWriteRow wsIn, 6, Array("A系統", "00拠点", "なになに機器#3", "192.0.2.13", "192.0.2.12", "TCP", "443")
+    YkWriteRow wsIn, 7, Array("A系統", "01拠点", "なになに機器#1", "192.0.2.21", "192.0.2.22", "TCP", "22")
+    YkWriteRow wsIn, 8, Array("A系統", "01拠点", "なになに機器#1", "192.0.2.21", "192.0.2.22", "TCP", "5432")
+    YkWriteRow wsIn, 9, Array("A系統", "00拠点", "なになに機器#99", "192.0.2.99", "192.0.2.12", "TCP", "22")
+    YkWriteRow wsIn, 10, Array("A系統", "02拠点", "なになに機器#1", "192.0.2.31", "192.0.2.32", "UDP", "53")
+    YkWriteRow wsIn, 11, Array("B系統", "00拠点", "なになに機器#1", "198.51.100.11", "198.51.100.12", "TCP", "22")
+    YkWriteRow wsIn, 12, Array("B系統", "00拠点", "なになに機器#1", "198.51.100.11", "198.51.100.12", "TCP", "443")
+    YkWriteRow wsIn, 13, Array("B系統", "03拠点", "なになに機器#1", "198.51.100.41", "198.51.100.42", "TCP", "443")
+    YkWriteRow wsIn, 14, Array("C系統", "00拠点", "なになに機器#1", "203.0.113.11", "203.0.113.12", "TCP", "22")
+    YkWriteRow wsIn, 15, Array("C系統", "02拠点", "なになに機器#1", "203.0.113.31", "203.0.113.34", "TCP", "443")
+    YkWriteRow wsIn, 16, Array("その他系統", "00拠点", "なになに機器#1", "10.99.0.11", "10.99.0.12", "TCP", "22")
+    YkWriteRow wsIn, 17, Array("その他系統", "04拠点", "なになに機器#1", "10.99.0.51", "10.99.0.52", "UDP", "53")
+    YkSetWidth wsIn, "A", 14
+    YkSetWidth wsIn, "B", 12
+    YkSetWidth wsIn, "C", 22
+    YkSetWidth wsIn, "D", 18
+    YkSetWidth wsIn, "E", 18
+    YkSetWidth wsIn, "F", 12
+    YkSetWidth wsIn, "G", 14
+    YkSetWidth wsIn, "I", 60
+
+    stepName = "DBシート作成"
+    Set wsDb = YkSheet("DB", True)
+    If wsDb Is Nothing Then
+        YkMsg "「DB」シートを用意できませんでした。" & vbCrLf & "詳細: " & YkLastErr
+        Exit Sub
+    End If
+    YkWriteRC wsDb, 1, 1, "DB（マスター）全系統・全拠点分をこの1シートに入れる。系統列・拠点列で振り分ける。系統名・拠点名は変更可能で、入力とDBで同じ名前にしてください。下はダミー値です。", True, True
+    r = 3
+    YkWriteRC wsDb, r, 1, "【アドレスオブジェクト】", True, True: r = r + 1
+    YkWriteRow wsDb, r, Array("系統", "拠点", "名前", "IP"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "00拠点", "なになに機#1 Webサーバ", "192.0.2.11"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "00拠点", "なになに機#2 DBサーバ", "192.0.2.12"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "00拠点", "なになに機#3 Webサーバ", "192.0.2.13"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "00拠点", "なになに機#4 APサーバ", "192.0.2.14"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "00拠点", "なになに機#5 監視サーバ", "192.0.2.15"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "01拠点", "なになに機#1 Webサーバ", "192.0.2.21"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "01拠点", "なになに機#2 DBサーバ", "192.0.2.22"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "01拠点", "なになに機#3 Webサーバ", "192.0.2.23"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "01拠点", "なになに機#4 APサーバ", "192.0.2.24"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "01拠点", "なになに機#5 監視サーバ", "192.0.2.25"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "02拠点", "なになに機#1 Webサーバ", "192.0.2.31"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "02拠点", "なになに機#2 DBサーバ", "192.0.2.32"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "02拠点", "なになに機#3 Webサーバ", "192.0.2.33"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "02拠点", "なになに機#4 APサーバ", "192.0.2.34"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "02拠点", "なになに機#5 監視サーバ", "192.0.2.35"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "03拠点", "なになに機#1 Webサーバ", "192.0.2.41"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "03拠点", "なになに機#2 DBサーバ", "192.0.2.42"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "03拠点", "なになに機#3 Webサーバ", "192.0.2.43"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "03拠点", "なになに機#4 APサーバ", "192.0.2.44"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "03拠点", "なになに機#5 監視サーバ", "192.0.2.45"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "04拠点", "なになに機#1 Webサーバ", "192.0.2.51"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "04拠点", "なになに機#2 DBサーバ", "192.0.2.52"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "04拠点", "なになに機#3 Webサーバ", "192.0.2.53"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "04拠点", "なになに機#4 APサーバ", "192.0.2.54"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "04拠点", "なになに機#5 監視サーバ", "192.0.2.55"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "00拠点", "なになに機#1 Webサーバ", "198.51.100.11"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "00拠点", "なになに機#2 DBサーバ", "198.51.100.12"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "00拠点", "なになに機#3 Webサーバ", "198.51.100.13"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "00拠点", "なになに機#4 APサーバ", "198.51.100.14"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "00拠点", "なになに機#5 監視サーバ", "198.51.100.15"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "01拠点", "なになに機#1 Webサーバ", "198.51.100.21"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "01拠点", "なになに機#2 DBサーバ", "198.51.100.22"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "01拠点", "なになに機#3 Webサーバ", "198.51.100.23"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "01拠点", "なになに機#4 APサーバ", "198.51.100.24"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "01拠点", "なになに機#5 監視サーバ", "198.51.100.25"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "02拠点", "なになに機#1 Webサーバ", "198.51.100.31"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "02拠点", "なになに機#2 DBサーバ", "198.51.100.32"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "02拠点", "なになに機#3 Webサーバ", "198.51.100.33"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "02拠点", "なになに機#4 APサーバ", "198.51.100.34"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "02拠点", "なになに機#5 監視サーバ", "198.51.100.35"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "03拠点", "なになに機#1 Webサーバ", "198.51.100.41"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "03拠点", "なになに機#2 DBサーバ", "198.51.100.42"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "03拠点", "なになに機#3 Webサーバ", "198.51.100.43"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "03拠点", "なになに機#4 APサーバ", "198.51.100.44"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "03拠点", "なになに機#5 監視サーバ", "198.51.100.45"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "04拠点", "なになに機#1 Webサーバ", "198.51.100.51"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "04拠点", "なになに機#2 DBサーバ", "198.51.100.52"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "04拠点", "なになに機#3 Webサーバ", "198.51.100.53"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "04拠点", "なになに機#4 APサーバ", "198.51.100.54"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "04拠点", "なになに機#5 監視サーバ", "198.51.100.55"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "00拠点", "なになに機#1 Webサーバ", "203.0.113.11"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "00拠点", "なになに機#2 DBサーバ", "203.0.113.12"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "00拠点", "なになに機#3 Webサーバ", "203.0.113.13"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "00拠点", "なになに機#4 APサーバ", "203.0.113.14"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "00拠点", "なになに機#5 監視サーバ", "203.0.113.15"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "01拠点", "なになに機#1 Webサーバ", "203.0.113.21"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "01拠点", "なになに機#2 DBサーバ", "203.0.113.22"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "01拠点", "なになに機#3 Webサーバ", "203.0.113.23"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "01拠点", "なになに機#4 APサーバ", "203.0.113.24"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "01拠点", "なになに機#5 監視サーバ", "203.0.113.25"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "02拠点", "なになに機#1 Webサーバ", "203.0.113.31"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "02拠点", "なになに機#2 DBサーバ", "203.0.113.32"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "02拠点", "なになに機#3 Webサーバ", "203.0.113.33"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "02拠点", "なになに機#4 APサーバ", "203.0.113.34"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "02拠点", "なになに機#5 監視サーバ", "203.0.113.35"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "03拠点", "なになに機#1 Webサーバ", "203.0.113.41"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "03拠点", "なになに機#2 DBサーバ", "203.0.113.42"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "03拠点", "なになに機#3 Webサーバ", "203.0.113.43"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "03拠点", "なになに機#4 APサーバ", "203.0.113.44"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "03拠点", "なになに機#5 監視サーバ", "203.0.113.45"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "04拠点", "なになに機#1 Webサーバ", "203.0.113.51"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "04拠点", "なになに機#2 DBサーバ", "203.0.113.52"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "04拠点", "なになに機#3 Webサーバ", "203.0.113.53"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "04拠点", "なになに機#4 APサーバ", "203.0.113.54"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "04拠点", "なになに機#5 監視サーバ", "203.0.113.55"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "00拠点", "なになに機#1 Webサーバ", "10.99.0.11"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "00拠点", "なになに機#2 DBサーバ", "10.99.0.12"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "00拠点", "なになに機#3 Webサーバ", "10.99.0.13"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "00拠点", "なになに機#4 APサーバ", "10.99.0.14"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "00拠点", "なになに機#5 監視サーバ", "10.99.0.15"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "01拠点", "なになに機#1 Webサーバ", "10.99.0.21"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "01拠点", "なになに機#2 DBサーバ", "10.99.0.22"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "01拠点", "なになに機#3 Webサーバ", "10.99.0.23"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "01拠点", "なになに機#4 APサーバ", "10.99.0.24"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "01拠点", "なになに機#5 監視サーバ", "10.99.0.25"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "02拠点", "なになに機#1 Webサーバ", "10.99.0.31"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "02拠点", "なになに機#2 DBサーバ", "10.99.0.32"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "02拠点", "なになに機#3 Webサーバ", "10.99.0.33"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "02拠点", "なになに機#4 APサーバ", "10.99.0.34"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "02拠点", "なになに機#5 監視サーバ", "10.99.0.35"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "03拠点", "なになに機#1 Webサーバ", "10.99.0.41"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "03拠点", "なになに機#2 DBサーバ", "10.99.0.42"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "03拠点", "なになに機#3 Webサーバ", "10.99.0.43"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "03拠点", "なになに機#4 APサーバ", "10.99.0.44"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "03拠点", "なになに機#5 監視サーバ", "10.99.0.45"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "04拠点", "なになに機#1 Webサーバ", "10.99.0.51"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "04拠点", "なになに機#2 DBサーバ", "10.99.0.52"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "04拠点", "なになに機#3 Webサーバ", "10.99.0.53"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "04拠点", "なになに機#4 APサーバ", "10.99.0.54"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "04拠点", "なになに機#5 監視サーバ", "10.99.0.55"): r = r + 2
+    YkWriteRC wsDb, r, 1, "【アドレスグループ】", True, True: r = r + 1
+    YkWriteRow wsDb, r, Array("系統", "拠点", "名前", "中身（カンマ区切り）"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "00拠点", "AG-WEB-00", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "00拠点", "AG-DB-00", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "01拠点", "AG-WEB-01", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "01拠点", "AG-DB-01", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "02拠点", "AG-WEB-02", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "02拠点", "AG-DB-02", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "03拠点", "AG-WEB-03", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "03拠点", "AG-DB-03", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "04拠点", "AG-WEB-04", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "04拠点", "AG-DB-04", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "00拠点", "AG-WEB-00", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "00拠点", "AG-DB-00", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "01拠点", "AG-WEB-01", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "01拠点", "AG-DB-01", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "02拠点", "AG-WEB-02", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "02拠点", "AG-DB-02", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "03拠点", "AG-WEB-03", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "03拠点", "AG-DB-03", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "04拠点", "AG-WEB-04", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "04拠点", "AG-DB-04", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "00拠点", "AG-WEB-00", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "00拠点", "AG-DB-00", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "01拠点", "AG-WEB-01", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "01拠点", "AG-DB-01", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "02拠点", "AG-WEB-02", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "02拠点", "AG-DB-02", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "03拠点", "AG-WEB-03", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "03拠点", "AG-DB-03", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "04拠点", "AG-WEB-04", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "04拠点", "AG-DB-04", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "00拠点", "AG-WEB-00", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "00拠点", "AG-DB-00", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "01拠点", "AG-WEB-01", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "01拠点", "AG-DB-01", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "02拠点", "AG-WEB-02", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "02拠点", "AG-DB-02", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "03拠点", "AG-WEB-03", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "03拠点", "AG-DB-03", "なになに機#2 DBサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "04拠点", "AG-WEB-04", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "04拠点", "AG-DB-04", "なになに機#2 DBサーバ"): r = r + 2
+    YkWriteRC wsDb, r, 1, "【サービスオブジェクト】", True, True: r = r + 1
+    YkWriteRow wsDb, r, Array("系統", "名前", "プロトコル", "ポート"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "SVC-TCP-22", "TCP", "22"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "SVC-TCP-80", "TCP", "80"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "SVC-TCP-443", "TCP", "443"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "SVC-TCP-5432", "TCP", "5432"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "SVC-UDP-53", "UDP", "53"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "SVC-TCP-22", "TCP", "22"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "SVC-TCP-80", "TCP", "80"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "SVC-TCP-443", "TCP", "443"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "SVC-TCP-5432", "TCP", "5432"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "SVC-UDP-53", "UDP", "53"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "SVC-TCP-22", "TCP", "22"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "SVC-TCP-80", "TCP", "80"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "SVC-TCP-443", "TCP", "443"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "SVC-TCP-5432", "TCP", "5432"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "SVC-UDP-53", "UDP", "53"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "SVC-TCP-22", "TCP", "22"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "SVC-TCP-80", "TCP", "80"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "SVC-TCP-443", "TCP", "443"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "SVC-TCP-5432", "TCP", "5432"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "SVC-UDP-53", "UDP", "53"): r = r + 2
+    YkWriteRC wsDb, r, 1, "【サービスグループ】", True, True: r = r + 1
+    YkWriteRow wsDb, r, Array("系統", "名前", "中身（カンマ区切り）"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "SG-WEB", "SVC-TCP-80,SVC-TCP-443"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "SG-ADMIN", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "SG-WEB", "SVC-TCP-80,SVC-TCP-443"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "SG-ADMIN", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "SG-WEB", "SVC-TCP-80,SVC-TCP-443"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "SG-ADMIN", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "SG-WEB", "SVC-TCP-80,SVC-TCP-443"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "SG-ADMIN", "SVC-TCP-22"): r = r + 2
+    YkWriteRC wsDb, r, 1, "【既存ポリシー】", True, True: r = r + 1
+    YkWriteRow wsDb, r, Array("系統", "拠点", "ポリシー名", "送信元", "宛先", "サービス"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "00拠点", "POLICY-100", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "00拠点", "POLICY-101", "AG-WEB-00", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "01拠点", "POLICY-200", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "01拠点", "POLICY-201", "AG-WEB-01", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "02拠点", "POLICY-300", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "02拠点", "POLICY-301", "AG-WEB-02", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "03拠点", "POLICY-400", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "03拠点", "POLICY-401", "AG-WEB-03", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "04拠点", "POLICY-500", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("A系統", "04拠点", "POLICY-501", "AG-WEB-04", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "00拠点", "POLICY-100", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "00拠点", "POLICY-101", "AG-WEB-00", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "01拠点", "POLICY-200", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "01拠点", "POLICY-201", "AG-WEB-01", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "02拠点", "POLICY-300", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "02拠点", "POLICY-301", "AG-WEB-02", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "03拠点", "POLICY-400", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "03拠点", "POLICY-401", "AG-WEB-03", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "04拠点", "POLICY-500", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("B系統", "04拠点", "POLICY-501", "AG-WEB-04", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "00拠点", "POLICY-100", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "00拠点", "POLICY-101", "AG-WEB-00", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "01拠点", "POLICY-200", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "01拠点", "POLICY-201", "AG-WEB-01", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "02拠点", "POLICY-300", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "02拠点", "POLICY-301", "AG-WEB-02", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "03拠点", "POLICY-400", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "03拠点", "POLICY-401", "AG-WEB-03", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "04拠点", "POLICY-500", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("C系統", "04拠点", "POLICY-501", "AG-WEB-04", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "00拠点", "POLICY-100", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "00拠点", "POLICY-101", "AG-WEB-00", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "01拠点", "POLICY-200", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "01拠点", "POLICY-201", "AG-WEB-01", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "02拠点", "POLICY-300", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "02拠点", "POLICY-301", "AG-WEB-02", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "03拠点", "POLICY-400", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "03拠点", "POLICY-401", "AG-WEB-03", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "04拠点", "POLICY-500", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("その他系統", "04拠点", "POLICY-501", "AG-WEB-04", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkSetWidth wsDb, "A", 14
+    YkSetWidth wsDb, "B", 14
+    YkSetWidth wsDb, "C", 30
+    YkSetWidth wsDb, "D", 44
+    YkSetWidth wsDb, "E", 30
+    YkSetWidth wsDb, "F", 20
+
+    stepName = "命名マスターシート作成"
+    Set wsName = YkSheet("命名マスター", True)
+    If wsName Is Nothing Then
+        YkMsg "「命名マスター」シートを用意できませんでした。" & vbCrLf & "詳細: " & YkLastErr
+        Exit Sub
+    End If
+    YkSetupNamingSheet wsName
+
+    stepName = "出力シート作成"
+    Set wsOut = YkSheet("出力", True)
+    If wsOut Is Nothing Then
+        YkMsg "「出力」シートを用意できませんでした。" & vbCrLf & "詳細: " & YkLastErr
+        Exit Sub
+    End If
+    YkSetWidth wsOut, "A", 24
+    YkSetWidth wsOut, "B", 14
+    YkSetWidth wsOut, "C", 22
+    YkSetWidth wsOut, "D", 30
+    YkSetWidth wsOut, "E", 44
+    YkSetWidth wsOut, "F", 30
+    YkSetWidth wsOut, "G", 24
+    YkSetWidth wsOut, "H", 10
+    YkSetWidth wsOut, "I", 44
+
+    stepName = "ボタン作成"
+    YkDeleteAllButtons wsIn
+    btnOk = YkAddButton(wsIn)
+
+    On Error Resume Next
+    wsIn.Activate
+    Err.Clear
+    On Error GoTo ErrH
+
+    If btnOk Then
+        YkMsg "準備できました。" & vbCrLf & _
+              "「入力」シートのダミー値のまま「ポリシーを作成」を押すと、" & vbCrLf & _
+              "「出力」シートにオブジェクト一覧とポリシー一覧が出ます。" & vbCrLf & _
+              "新規名は「命名マスター」シートのテンプレートで生成されます。"
+    Else
+        YkMsg "シートは用意できましたが、ボタンを作れませんでした。" & vbCrLf & _
+              "詳細: " & YkLastErr & vbCrLf & _
+              "Alt+F8 → MakeYoukenPolicy でも作成できます。"
+    End If
+    Exit Sub
+ErrH:
+    YkMsg "準備でエラーになりました。" & vbCrLf & _
+          "発生箇所: " & stepName & " / エラー" & Err.Number & ": " & Err.Description
+End Sub
