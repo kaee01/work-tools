@@ -1,0 +1,885 @@
+' 要件表ポリシー集約システム VBA（第一版 2026-12-24・ダミー値入り）
+' 要件表の列を貼るだけで、変更管理表に載せるポリシーとオブジェクト一覧を
+' 毎回同じ形で作る。既存ポリシーに含まれていれば「既存のPOLICY-xxxに
+' 含まれてます」と判定し、新規作成しない。
+' 使い方:
+' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
+' 2. Alt+F8 → SetupYoukenSystem を実行
+'    （「入力」「DB」「出力」シートと「ポリシーを作成」ボタンができる。
+'      最初はダミー値が入っている）
+' 3. 「入力」シートのA2から、要件表をそのまま貼る
+'    列は固定: A=拠点 / B=送信元IP / C=宛先IP / D=サービス（TCP/22形式）
+' 4. 「DB」シートに5拠点分のマスターを入れる（1シートに全部、拠点列で振り分け）
+'    アドレスオブジェクト / アドレスグループ / サービスオブジェクト /
+'    サービスグループ / 既存ポリシー の5ブロック
+' 5. 「ポリシーを作成」ボタンを押すと「出力」シートに結果が出る
+'    （オブジェクト一覧4種類＋ポリシー一覧。押すたび上書き）
+' 処理の仕様:
+' ・集約キー = 拠点＋送信元＋宛先。同じキーでポートだけ違う行は
+'   1つのポリシーにまとめ、サービスを複数入れる
+' ・同じ内容の行が被ったら1つにする（重複削除）
+' ・送信元IP・宛先IPはDBのアドレスオブジェクトで名前に変換する。
+'   DBに無いIPはIPのまま出し、オブジェクト一覧に「新規」で載せる
+' ・既存ポリシー判定は、送信元・宛先がアドレスグループ経由でも、
+'   サービスがサービスグループ経由でもヒットする
+' ・集約したサービスの全部が既存ポリシーに含まれていれば「既存」、
+'   一部だけなら「新規（一部は既存のPOLICY-xxxに含まれてます）」
+' ・ポリシー名はテキトー（POLICY-001から連番）。命名規則なし
+' ※Setupは再実行OK。既存の入力値・DBは消さない（空のセルにだけダミーを書く）。
+'   ただしダミーを消したセルにSetupを再実行するとダミーが戻る。
+'   ボタンは古いものを全削除して付け直すので増えない。
+' ※拠点名はダミー（00拠点〜04拠点）。実拠点名への置換は後で行う。
+' ※マクロ名の対応: SetupYoukenSystem=準備、MakeYoukenPolicy=ポリシーを作成（ボタン）
+
+Public YkLastErr As String   ' 直近の失敗詳細（MsgBox表示用）
+
+' DB（マスター）格納用。1拠点につき5種類、5拠点分をまとめて保持する
+Private YkAO_Site(1 To 5000) As String, YkAO_Name(1 To 5000) As String, YkAO_IP(1 To 5000) As String
+Private YkAO_Cnt As Long
+Private YkAG_Site(1 To 2000) As String, YkAG_Name(1 To 2000) As String, YkAG_Mem(1 To 2000) As String
+Private YkAG_Cnt As Long
+Private YkSO_Name(1 To 2000) As String, YkSO_Proto(1 To 2000) As String, YkSO_Port(1 To 2000) As String
+Private YkSO_Cnt As Long
+Private YkSG_Name(1 To 2000) As String, YkSG_Mem(1 To 2000) As String
+Private YkSG_Cnt As Long
+Private YkEP_Site(1 To 5000) As String, YkEP_Name(1 To 5000) As String
+Private YkEP_Src(1 To 5000) As String, YkEP_Dst(1 To 5000) As String, YkEP_Svc(1 To 5000) As String
+Private YkEP_Cnt As Long
+
+Sub YkMsg(s As String)
+    MsgBox s
+End Sub
+
+Sub YkNoteErr(op As String, sheetName As String, errNum As Long, errDesc As String)
+    YkLastErr = "操作:" & op & " / シート:" & sheetName & _
+                " / エラー" & errNum & ": " & errDesc
+End Sub
+
+Function YkSheet(nm As String, createIt As Boolean) As Worksheet
+    ' 同名シートがあればそれを使う。無ければ作る。失敗しても例外は出さず Nothing を返す。
+    Dim ws As Worksheet, lastSh As Object
+    On Error Resume Next
+    Set ws = ThisWorkbook.Worksheets(nm)
+    If Err.Number = 0 And Not ws Is Nothing Then
+        Err.Clear
+        On Error GoTo 0
+        Set YkSheet = ws
+        Exit Function
+    End If
+    Err.Clear
+    Set ws = Nothing
+    If Not createIt Then
+        On Error GoTo 0
+        Set YkSheet = Nothing
+        Exit Function
+    End If
+    Set lastSh = ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count)
+    Set ws = ThisWorkbook.Worksheets.Add(After:=lastSh)
+    If Err.Number <> 0 Or ws Is Nothing Then
+        YkNoteErr "シート作成", nm, Err.Number, Err.Description
+        Err.Clear
+        On Error GoTo 0
+        Set YkSheet = Nothing
+        Exit Function
+    End If
+    ws.Name = nm
+    If Err.Number <> 0 Then
+        YkNoteErr "シート名設定", nm, Err.Number, Err.Description
+        Err.Clear
+    End If
+    On Error GoTo 0
+    Set YkSheet = ws
+End Function
+
+Function YkCellText(c As Range) As String
+    ' セルの値を文字列で返す。文字列ならそのまま（先頭ゼロ保持）、数値なら整数表記。
+    On Error Resume Next
+    If c Is Nothing Then
+        YkCellText = ""
+        Exit Function
+    End If
+    If IsError(c.Value) Then
+        YkCellText = ""
+    ElseIf IsEmpty(c.Value) Then
+        YkCellText = ""
+    ElseIf VarType(c.Value) = vbString Then
+        YkCellText = Trim(CStr(c.Value))
+    ElseIf IsNumeric(c.Value) Then
+        YkCellText = Format(c.Value, "0")
+    Else
+        YkCellText = Trim(CStr(c.Value))
+    End If
+    If Err.Number <> 0 Then
+        YkCellText = ""
+        Err.Clear
+    End If
+End Function
+
+Function YkWriteRC(ws As Worksheet, r As Long, col As Long, txt As String, _
+                   onlyIfEmpty As Boolean, bold As Boolean) As Boolean
+    ' 文字列として安全に書く（=始まりでも数式にならないよう書式を先に文字列にする）。
+    ' 結合セルの中・保護シート等で書けない時は例外を出さず False を返す。
+    Dim c As Range
+    On Error Resume Next
+    Set c = ws.Cells(r, col)
+    If Err.Number <> 0 Or c Is Nothing Then
+        YkNoteErr "セル参照(" & r & "行" & col & "列)", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        YkWriteRC = False
+        Exit Function
+    End If
+    If onlyIfEmpty Then
+        If YkCellText(c) <> "" Then
+            YkWriteRC = True   ' 既存値を保持
+            Exit Function
+        End If
+    End If
+    ' 結合セルの左上以外には書けない（書くと1004）ので避ける
+    If c.MergeCells Then
+        If c.Address <> c.MergeArea.Cells(1, 1).Address Then
+            YkNoteErr "結合セル内への書き込み回避(" & r & "行" & col & "列)", ws.Name, 1004, "結合範囲の左上ではありません"
+            YkWriteRC = False
+            Exit Function
+        End If
+    End If
+    Err.Clear
+    If ws.ProtectContents And c.Locked Then
+        YkNoteErr "保護シートへの書き込み(" & r & "行" & col & "列)", ws.Name, 1004, "シートが保護されています"
+        YkWriteRC = False
+        Exit Function
+    End If
+    c.NumberFormat = "@"
+    Err.Clear
+    c.Value = txt
+    If Err.Number <> 0 Then
+        YkNoteErr "セル書き込み(" & r & "行" & col & "列)", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        YkWriteRC = False
+        Exit Function
+    End If
+    If bold Then
+        c.Font.Bold = True
+        Err.Clear
+    End If
+    YkWriteRC = True
+End Function
+
+Sub YkSetWidth(ws As Worksheet, col As String, w As Double)
+    On Error Resume Next
+    ws.Columns(col).ColumnWidth = w
+    Err.Clear
+End Sub
+
+Function YkNorm(s As String) As String
+    ' 全角英数字・記号を半角にし、空白を除く（IP・サービスの照合用）
+    Dim i As Long, ch As String, code As Long, out As String
+    out = ""
+    For i = 1 To Len(s)
+        ch = Mid(s, i, 1)
+        code = AscW(ch)
+        If code >= &HFF01 And code <= &HFF5E Then
+            ch = ChrW(code - &HFEE0)
+        ElseIf code = &H3000 Then
+            ch = " "
+        End If
+        If ch <> " " And ch <> vbTab Then out = out & ch
+    Next i
+    YkNorm = out
+End Function
+
+Function YkNormIP(s As String) As String
+    ' IP表記をそろえる（全角→半角、末尾の /32 は外す）
+    Dim t As String
+    t = YkNorm(s)
+    If Right(t, 3) = "/32" Then t = Left(t, Len(t) - 3)
+    YkNormIP = t
+End Function
+
+Function YkSame(a As String, b As String) As Boolean
+    YkSame = (StrComp(Trim(a), Trim(b), vbTextCompare) = 0)
+End Function
+
+Function YkSplitList(s As String) As Variant
+    ' カンマ・読点・セミコロン区切りのリストを配列にする
+    Dim t As String
+    t = Replace(s, "、", ",")
+    t = Replace(t, ";", ",")
+    t = Replace(t, "；", ",")
+    If Trim(t) = "" Then
+        YkSplitList = Array()
+    Else
+        YkSplitList = Split(t, ",")
+    End If
+End Function
+
+Function YkListHas(listStr As String, item As String) As Boolean
+    Dim parts As Variant, i As Long
+    parts = YkSplitList(listStr)
+    For i = LBound(parts) To UBound(parts)
+        If YkSame(CStr(parts(i)), item) Then
+            YkListHas = True
+            Exit Function
+        End If
+    Next i
+    YkListHas = False
+End Function
+
+Function YkParseSvc(s As String, ByRef proto As String, ByRef port As String) As Boolean
+    ' "TCP/22" 形式（数字だけならTCP扱い）をプロトコルとポートに分ける
+    Dim t As String, p As Long
+    t = UCase(YkNorm(s))
+    p = InStr(t, "/")
+    If p > 0 Then
+        proto = Left(t, p - 1)
+        port = Mid(t, p + 1)
+    ElseIf IsNumeric(t) Then
+        proto = "TCP"
+        port = t
+    Else
+        YkParseSvc = False
+        Exit Function
+    End If
+    If (proto <> "TCP" And proto <> "UDP") Or Not IsNumeric(port) Then
+        YkParseSvc = False
+        Exit Function
+    End If
+    port = Format(Val(port), "0")
+    YkParseSvc = True
+End Function
+
+Function YkSvcKey(proto As String, port As String) As String
+    YkSvcKey = UCase(proto) & "/" & Format(Val(port), "0")
+End Function
+
+Sub YkLoadDb(ws As Worksheet)
+    ' DBシートの5ブロック（【…】見出しの下）を読み込む。
+    ' 各ブロックは見出し行の次が列名、その次からデータ、空行で終わり。
+    Dim r As Long, marker As String, kind As String
+    YkAO_Cnt = 0: YkAG_Cnt = 0: YkSO_Cnt = 0: YkSG_Cnt = 0: YkEP_Cnt = 0
+    kind = ""
+    For r = 1 To 5000
+        marker = YkCellText(ws.Cells(r, 1))
+        If Left(marker, 1) = "【" Then
+            If InStr(marker, "アドレスオブジェクト") > 0 Then
+                kind = "AO"
+            ElseIf InStr(marker, "アドレスグループ") > 0 Then
+                kind = "AG"
+            ElseIf InStr(marker, "サービスオブジェクト") > 0 Then
+                kind = "SO"
+            ElseIf InStr(marker, "サービスグループ") > 0 Then
+                kind = "SG"
+            ElseIf InStr(marker, "既存ポリシー") > 0 Then
+                kind = "EP"
+            Else
+                kind = ""
+            End If
+            r = r + 1   ' 列名の行を飛ばす
+        ElseIf marker = "" Then
+            kind = ""
+        ElseIf kind = "AO" And YkAO_Cnt < 5000 Then
+            YkAO_Cnt = YkAO_Cnt + 1
+            YkAO_Site(YkAO_Cnt) = marker
+            YkAO_Name(YkAO_Cnt) = YkCellText(ws.Cells(r, 2))
+            YkAO_IP(YkAO_Cnt) = YkNormIP(YkCellText(ws.Cells(r, 3)))
+        ElseIf kind = "AG" And YkAG_Cnt < 2000 Then
+            YkAG_Cnt = YkAG_Cnt + 1
+            YkAG_Site(YkAG_Cnt) = marker
+            YkAG_Name(YkAG_Cnt) = YkCellText(ws.Cells(r, 2))
+            YkAG_Mem(YkAG_Cnt) = YkCellText(ws.Cells(r, 3))
+        ElseIf kind = "SO" And YkSO_Cnt < 2000 Then
+            YkSO_Cnt = YkSO_Cnt + 1
+            YkSO_Name(YkSO_Cnt) = marker
+            YkSO_Proto(YkSO_Cnt) = UCase(YkNorm(YkCellText(ws.Cells(r, 2))))
+            YkSO_Port(YkSO_Cnt) = Format(Val(YkCellText(ws.Cells(r, 3))), "0")
+        ElseIf kind = "SG" And YkSG_Cnt < 2000 Then
+            YkSG_Cnt = YkSG_Cnt + 1
+            YkSG_Name(YkSG_Cnt) = marker
+            YkSG_Mem(YkSG_Cnt) = YkCellText(ws.Cells(r, 2))
+        ElseIf kind = "EP" And YkEP_Cnt < 5000 Then
+            YkEP_Cnt = YkEP_Cnt + 1
+            YkEP_Site(YkEP_Cnt) = marker
+            YkEP_Name(YkEP_Cnt) = YkCellText(ws.Cells(r, 2))
+            YkEP_Src(YkEP_Cnt) = YkCellText(ws.Cells(r, 3))
+            YkEP_Dst(YkEP_Cnt) = YkCellText(ws.Cells(r, 4))
+            YkEP_Svc(YkEP_Cnt) = YkCellText(ws.Cells(r, 5))
+        End If
+    Next r
+End Sub
+
+Function YkAddrNameOf(site As String, ip As String) As String
+    ' 拠点＋IPからアドレスオブジェクト名を引く。無ければ空。
+    Dim i As Long
+    For i = 1 To YkAO_Cnt
+        If YkSame(YkAO_Site(i), site) And YkSame(YkAO_IP(i), ip) Then
+            YkAddrNameOf = YkAO_Name(i)
+            Exit Function
+        End If
+    Next i
+    YkAddrNameOf = ""
+End Function
+
+Function YkAddrInGroup(site As String, groupName As String, addrName As String, depth As Long) As Boolean
+    ' アドレスグループ（入れ子含む）にアドレスオブジェクトが含まれるか
+    Dim i As Long, parts As Variant, j As Long, mem As String
+    If depth > 5 Then
+        YkAddrInGroup = False
+        Exit Function
+    End If
+    For i = 1 To YkAG_Cnt
+        If YkSame(YkAG_Site(i), site) And YkSame(YkAG_Name(i), groupName) Then
+            parts = YkSplitList(YkAG_Mem(i))
+            For j = LBound(parts) To UBound(parts)
+                mem = Trim(CStr(parts(j)))
+                If YkSame(mem, addrName) Then
+                    YkAddrInGroup = True
+                    Exit Function
+                End If
+                If YkAddrInGroup(site, mem, addrName, depth + 1) Then
+                    YkAddrInGroup = True
+                    Exit Function
+                End If
+            Next j
+        End If
+    Next i
+    YkAddrInGroup = False
+End Function
+
+Function YkAddrCovered(site As String, field As String, addrName As String, ip As String) As Boolean
+    ' 既存ポリシーの送信元/宛先欄（オブジェクト名・グループ名・IP）が対象を含むか
+    Dim parts As Variant, i As Long, f As String
+    parts = YkSplitList(field)
+    For i = LBound(parts) To UBound(parts)
+        f = Trim(CStr(parts(i)))
+        If YkSame(f, addrName) Or YkSame(YkNormIP(f), ip) Then
+            YkAddrCovered = True
+            Exit Function
+        End If
+        If YkAddrInGroup(site, f, addrName, 0) Then
+            YkAddrCovered = True
+            Exit Function
+        End If
+    Next i
+    YkAddrCovered = False
+End Function
+
+Function YkSvcObjKey(name As String) As String
+    ' サービスオブジェクト名 → "TCP/22" 形式。無ければ空。
+    Dim i As Long
+    For i = 1 To YkSO_Cnt
+        If YkSame(YkSO_Name(i), name) Then
+            YkSvcObjKey = YkSvcKey(YkSO_Proto(i), YkSO_Port(i))
+            Exit Function
+        End If
+    Next i
+    YkSvcObjKey = ""
+End Function
+
+Function YkSvcCovered(field As String, svcKey As String, depth As Long) As Boolean
+    ' 既存ポリシーのサービス欄（オブジェクト名・グループ名・TCP/22）が対象を含むか
+    Dim parts As Variant, i As Long, f As String, proto As String, port As String
+    Dim j As Long, memParts As Variant
+    If depth > 5 Then
+        YkSvcCovered = False
+        Exit Function
+    End If
+    parts = YkSplitList(field)
+    For i = LBound(parts) To UBound(parts)
+        f = Trim(CStr(parts(i)))
+        If YkSame(YkSvcObjKey(f), svcKey) Then
+            YkSvcCovered = True
+            Exit Function
+        End If
+        If YkParseSvc(f, proto, port) Then
+            If YkSame(YkSvcKey(proto, port), svcKey) Then
+                YkSvcCovered = True
+                Exit Function
+            End If
+        End If
+        ' サービスグループなら中身を展開
+        For j = 1 To YkSG_Cnt
+            If YkSame(YkSG_Name(j), f) Then
+                If YkSvcCovered(YkSG_Mem(j), svcKey, depth + 1) Then
+                    YkSvcCovered = True
+                    Exit Function
+                End If
+            End If
+        Next j
+    Next i
+    YkSvcCovered = False
+End Function
+
+Function YkMake(showMsg As Boolean) As Boolean
+    ' 入力を集約・判定して「出力」シートに書き出す
+    Dim wsIn As Worksheet, wsDb As Worksheet, wsOut As Worksheet
+    Dim lastRow As Long, r As Long, c As Long, tmpRow As Long
+    Dim site As String, srcIP As String, dstIP As String, svcRaw As String
+    Dim proto As String, port As String, svcKey As String
+    Dim srcName As String, dstName As String, srcReg As Boolean, dstReg As Boolean
+    Dim inCnt As Long, dupCnt As Long, errRows As String
+    ' 集約結果
+    Dim aggSite(1 To 2000) As String, aggSrc(1 To 2000) As String, aggSrcIP(1 To 2000) As String
+    Dim aggDst(1 To 2000) As String, aggDstIP(1 To 2000) As String, aggSvc(1 To 2000) As String
+    Dim aggSrcReg(1 To 2000) As Boolean, aggDstReg(1 To 2000) As Boolean
+    Dim aggCnt As Long, found As Long, i As Long
+    ' 判定結果
+    Dim polName(1 To 2000) As String, polKubun(1 To 2000) As String, polJudge(1 To 2000) As String
+    Dim newCnt As Long, existCnt As Long, newSeq As Long
+    Dim e As Long, svcParts As Variant, covered As Long, totalSvc As Long
+    Dim fullHit As String, partHit As String
+    ' オブジェクト一覧
+    Dim objKind(1 To 4000) As String, objSite(1 To 4000) As String
+    Dim objName(1 To 4000) As String, objBody(1 To 4000) As String, objKubun(1 To 4000) As String
+    Dim objCnt As Long
+    Dim outRow As Long, ok As Boolean, stepName As String
+
+    On Error Resume Next
+    YkLastErr = ""
+    stepName = "シート確認"
+    Set wsIn = YkSheet("入力", False)
+    Set wsDb = YkSheet("DB", False)
+    Set wsOut = YkSheet("出力", False)
+    If wsIn Is Nothing Or wsDb Is Nothing Or wsOut Is Nothing Then
+        If showMsg Then YkMsg "「入力」「DB」「出力」シートがそろっていません。" & vbCrLf & _
+                              "Alt+F8 → SetupYoukenSystem を先に実行してください。"
+        YkMake = False
+        Exit Function
+    End If
+
+    stepName = "DB読み込み"
+    YkLoadDb wsDb
+
+    stepName = "入力読み込み・集約"
+    lastRow = 1
+    For c = 1 To 4
+        tmpRow = wsIn.Cells(wsIn.Rows.Count, c).End(xlUp).Row
+        If Err.Number <> 0 Then
+            Err.Clear
+            tmpRow = 1
+        End If
+        If tmpRow > lastRow Then lastRow = tmpRow
+    Next c
+    If lastRow > 5000 Then lastRow = 5000
+
+    aggCnt = 0: inCnt = 0: dupCnt = 0: errRows = ""
+    For r = 2 To lastRow
+        site = YkCellText(wsIn.Cells(r, 1))
+        srcIP = YkNormIP(YkCellText(wsIn.Cells(r, 2)))
+        dstIP = YkNormIP(YkCellText(wsIn.Cells(r, 3)))
+        svcRaw = YkCellText(wsIn.Cells(r, 4))
+        If site = "" And srcIP = "" And dstIP = "" And svcRaw = "" Then
+            ' 空行は飛ばす
+        ElseIf site = "" Or srcIP = "" Or dstIP = "" Or Not YkParseSvc(svcRaw, proto, port) Then
+            errRows = errRows & r & "行 "
+        Else
+            inCnt = inCnt + 1
+            svcKey = YkSvcKey(proto, port)
+            srcName = YkAddrNameOf(site, srcIP)
+            srcReg = (srcName <> "")
+            If Not srcReg Then srcName = srcIP
+            dstName = YkAddrNameOf(site, dstIP)
+            dstReg = (dstName <> "")
+            If Not dstReg Then dstName = dstIP
+            found = 0
+            For i = 1 To aggCnt
+                If YkSame(aggSite(i), site) And YkSame(aggSrc(i), srcName) And YkSame(aggDst(i), dstName) Then
+                    found = i
+                    Exit For
+                End If
+            Next i
+            If found = 0 Then
+                If aggCnt < 2000 Then
+                    aggCnt = aggCnt + 1
+                    aggSite(aggCnt) = site
+                    aggSrc(aggCnt) = srcName: aggSrcIP(aggCnt) = srcIP: aggSrcReg(aggCnt) = srcReg
+                    aggDst(aggCnt) = dstName: aggDstIP(aggCnt) = dstIP: aggDstReg(aggCnt) = dstReg
+                    aggSvc(aggCnt) = svcKey
+                End If
+            ElseIf YkListHas(aggSvc(found), svcKey) Then
+                dupCnt = dupCnt + 1   ' 重複行は1つにする
+            Else
+                aggSvc(found) = aggSvc(found) & "," & svcKey
+            End If
+        End If
+    Next r
+
+    If aggCnt = 0 Then
+        If showMsg Then YkMsg "入力データがありません。" & vbCrLf & _
+                              "「入力」シートのA2から、拠点・送信元IP・宛先IP・サービスを貼ってください。" & _
+                              IIf(errRows <> "", vbCrLf & "読めなかった行: " & errRows, "")
+        YkMake = False
+        Exit Function
+    End If
+
+    stepName = "既存ポリシー判定"
+    newCnt = 0: existCnt = 0: newSeq = 0
+    For i = 1 To aggCnt
+        fullHit = "": partHit = ""
+        svcParts = YkSplitList(aggSvc(i))
+        totalSvc = UBound(svcParts) - LBound(svcParts) + 1
+        For e = 1 To YkEP_Cnt
+            If YkSame(YkEP_Site(e), aggSite(i)) Then
+                If YkAddrCovered(aggSite(i), YkEP_Src(e), aggSrc(i), aggSrcIP(i)) And _
+                   YkAddrCovered(aggSite(i), YkEP_Dst(e), aggDst(i), aggDstIP(i)) Then
+                    covered = 0
+                    For c = LBound(svcParts) To UBound(svcParts)
+                        If YkSvcCovered(YkEP_Svc(e), Trim(CStr(svcParts(c))), 0) Then
+                            covered = covered + 1
+                        End If
+                    Next c
+                    If covered = totalSvc And fullHit = "" Then fullHit = YkEP_Name(e)
+                    If covered > 0 And covered < totalSvc And partHit = "" Then partHit = YkEP_Name(e)
+                End If
+            End If
+        Next e
+        If fullHit <> "" Then
+            existCnt = existCnt + 1
+            polName(i) = fullHit
+            polKubun(i) = "既存"
+            polJudge(i) = "既存の" & fullHit & "に含まれてます"
+        Else
+            newCnt = newCnt + 1
+            newSeq = newSeq + 1
+            polName(i) = "POLICY-" & Format(newSeq, "000")
+            polKubun(i) = "新規"
+            If partHit <> "" Then
+                polJudge(i) = "新規（一部は既存の" & partHit & "に含まれてます）"
+            Else
+                polJudge(i) = "新規"
+            End If
+        End If
+    Next i
+
+    stepName = "オブジェクト一覧作成"
+    objCnt = 0
+    ' アドレスオブジェクト（送信元・宛先で使ったもの）
+    For i = 1 To aggCnt
+        objCnt = YkAddObj(objKind, objSite, objName, objBody, objKubun, objCnt, _
+                          "アドレスオブジェクト", aggSite(i), aggSrc(i), aggSrcIP(i), _
+                          IIf(aggSrcReg(i), "既存", "新規"))
+        objCnt = YkAddObj(objKind, objSite, objName, objBody, objKubun, objCnt, _
+                          "アドレスオブジェクト", aggSite(i), aggDst(i), aggDstIP(i), _
+                          IIf(aggDstReg(i), "既存", "新規"))
+    Next i
+    ' アドレスグループ（使ったオブジェクトを含むもの）
+    For e = 1 To YkAG_Cnt
+        For i = 1 To aggCnt
+            If YkSame(YkAG_Site(e), aggSite(i)) Then
+                If YkAddrInGroup(aggSite(i), YkAG_Name(e), aggSrc(i), 0) Or _
+                   YkAddrInGroup(aggSite(i), YkAG_Name(e), aggDst(i), 0) Then
+                    objCnt = YkAddObj(objKind, objSite, objName, objBody, objKubun, objCnt, _
+                                      "アドレスグループ", YkAG_Site(e), YkAG_Name(e), YkAG_Mem(e), "既存")
+                    Exit For
+                End If
+            End If
+        Next i
+    Next e
+    ' サービスオブジェクト（使ったサービス）
+    For i = 1 To aggCnt
+        svcParts = YkSplitList(aggSvc(i))
+        For c = LBound(svcParts) To UBound(svcParts)
+            svcKey = Trim(CStr(svcParts(c)))
+            objCnt = YkAddSvcObj(objKind, objSite, objName, objBody, objKubun, objCnt, svcKey)
+        Next c
+    Next i
+    ' サービスグループ（使ったサービスオブジェクトを含むもの）
+    For e = 1 To YkSG_Cnt
+        For i = 1 To objCnt
+            If objKind(i) = "サービスオブジェクト" Then
+                If YkListHas(YkSG_Mem(e), objName(i)) Then
+                    objCnt = YkAddObj(objKind, objSite, objName, objBody, objKubun, objCnt, _
+                                      "サービスグループ", "", YkSG_Name(e), YkSG_Mem(e), "既存")
+                    Exit For
+                End If
+            End If
+        Next i
+    Next e
+
+    stepName = "出力書き込み"
+    If wsOut.ProtectContents Then
+        If showMsg Then YkMsg "「出力」シートが保護されているので書き込めません。" & vbCrLf & _
+                              "発生箇所: 出力書き込み / シート保護を解除してください。"
+        YkMake = False
+        Exit Function
+    End If
+    wsOut.Range("A1:H2000").ClearContents
+    Err.Clear
+
+    ok = True
+    outRow = 1
+    ok = YkWriteRC(wsOut, outRow, 1, "オブジェクト一覧", False, True) And ok
+    outRow = 2
+    ok = YkWriteRC(wsOut, outRow, 1, "種類", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 2, "拠点", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 3, "名前", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 4, "中身・IP", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 5, "区分", False, True) And ok
+    For i = 1 To objCnt
+        outRow = outRow + 1
+        ok = YkWriteRC(wsOut, outRow, 1, objKind(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 2, objSite(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 3, objName(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 4, objBody(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 5, objKubun(i), False, False) And ok
+    Next i
+
+    outRow = outRow + 2
+    ok = YkWriteRC(wsOut, outRow, 1, "ポリシー一覧", False, True) And ok
+    outRow = outRow + 1
+    ok = YkWriteRC(wsOut, outRow, 1, "拠点", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 2, "ポリシー名", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 3, "送信元", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 4, "宛先", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 5, "サービス", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 6, "区分", False, True) And ok
+    ok = YkWriteRC(wsOut, outRow, 7, "判定", False, True) And ok
+    For i = 1 To aggCnt
+        outRow = outRow + 1
+        ok = YkWriteRC(wsOut, outRow, 1, aggSite(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 2, polName(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 3, aggSrc(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 4, aggDst(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 5, Replace(aggSvc(i), ",", ", "), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 6, polKubun(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 7, polJudge(i), False, False) And ok
+    Next i
+
+    If Not ok Then
+        If showMsg Then YkMsg "出力の一部を書き込めませんでした。" & vbCrLf & _
+                              "発生箇所: " & stepName & " / " & YkLastErr & vbCrLf & _
+                              "シート保護や結合セルを確認してください。"
+        YkMake = False
+        Exit Function
+    End If
+
+    wsOut.Activate
+    Err.Clear
+    If showMsg Then
+        YkMsg "できました。入力" & inCnt & "行 → 集約" & aggCnt & "件" & _
+              "（重複" & dupCnt & "件削除）、新規" & newCnt & "件・既存" & existCnt & "件。" & _
+              IIf(errRows <> "", vbCrLf & "読めなかった行: " & errRows, "")
+    End If
+    YkMake = True
+End Function
+
+Function YkAddObj(objKind() As String, objSite() As String, objName() As String, _
+                  objBody() As String, objKubun() As String, objCnt As Long, _
+                  kind As String, site As String, nm As String, body As String, kubun As String) As Long
+    ' オブジェクト一覧に重複なく1件追加し、新しい件数を返す
+    Dim i As Long
+    For i = 1 To objCnt
+        If objKind(i) = kind And YkSame(objSite(i), site) And YkSame(objName(i), nm) Then
+            YkAddObj = objCnt
+            Exit Function
+        End If
+    Next i
+    If objCnt >= 4000 Then
+        YkAddObj = objCnt
+        Exit Function
+    End If
+    objCnt = objCnt + 1
+    objKind(objCnt) = kind
+    objSite(objCnt) = site
+    objName(objCnt) = nm
+    objBody(objCnt) = body
+    objKubun(objCnt) = kubun
+    YkAddObj = objCnt
+End Function
+
+Function YkAddSvcObj(objKind() As String, objSite() As String, objName() As String, _
+                     objBody() As String, objKubun() As String, objCnt As Long, _
+                     svcKey As String) As Long
+    ' サービス（TCP/22形式）に対応するサービスオブジェクトを一覧に追加
+    Dim i As Long, nm As String, kubun As String
+    nm = ""
+    For i = 1 To YkSO_Cnt
+        If YkSame(YkSvcKey(YkSO_Proto(i), YkSO_Port(i)), svcKey) Then
+            nm = YkSO_Name(i)
+            Exit For
+        End If
+    Next i
+    If nm = "" Then
+        nm = "SVC-" & Replace(svcKey, "/", "-")
+        kubun = "新規"
+    Else
+        kubun = "既存"
+    End If
+    YkAddSvcObj = YkAddObj(objKind, objSite, objName, objBody, objKubun, objCnt, _
+                           "サービスオブジェクト", "", nm, svcKey, kubun)
+End Function
+
+Sub MakeYoukenPolicy()
+    ' 「ポリシーを作成」ボタン用
+    On Error GoTo ErrH
+    YkMake True
+    Exit Sub
+ErrH:
+    YkMsg "ポリシー作成でエラーになりました。" & vbCrLf & _
+          "発生箇所: ポリシー作成 / エラー" & Err.Number & ": " & Err.Description
+End Sub
+
+Sub YkDeleteAllButtons(ws As Worksheet)
+    ' シート上の古いボタンを全削除する（削除できない環境では無限ループしない）
+    Dim guard As Long
+    On Error Resume Next
+    guard = 0
+    Do While ws.Buttons.Count > 0 And guard < 50
+        ws.Buttons(1).Delete
+        If Err.Number <> 0 Then
+            Err.Clear
+            Exit Do
+        End If
+        guard = guard + 1
+    Loop
+    Err.Clear
+End Sub
+
+Function YkAddButton(ws As Worksheet) As Boolean
+    Dim btn As Button, anchor As Range
+    On Error Resume Next
+    Set anchor = ws.Range("F3")
+    Set btn = ws.Buttons.Add(anchor.Left, anchor.Top, 180, 36)
+    If Err.Number <> 0 Or btn Is Nothing Then
+        YkNoteErr "ボタン作成（ポリシーを作成）", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        YkAddButton = False
+        Exit Function
+    End If
+    btn.Caption = "ポリシーを作成"
+    Err.Clear
+    btn.OnAction = "MakeYoukenPolicy"
+    If Err.Number <> 0 Then
+        YkNoteErr "ボタン接続（ポリシーを作成）", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        YkAddButton = False
+        Exit Function
+    End If
+    YkAddButton = True
+End Function
+
+Sub YkWriteRow(ws As Worksheet, r As Long, vals As Variant)
+    ' ダミー行を書く（空のセルにだけ。既存値は消さない）
+    Dim i As Long
+    For i = LBound(vals) To UBound(vals)
+        YkWriteRC ws, r, i - LBound(vals) + 1, CStr(vals(i)), True, False
+    Next i
+End Sub
+
+Sub SetupYoukenSystem()
+    Dim stepName As String, wsIn As Worksheet, wsDb As Worksheet, wsOut As Worksheet
+    Dim btnOk As Boolean, r As Long
+    On Error GoTo ErrH
+    YkLastErr = ""
+
+    stepName = "入力シート作成"
+    Set wsIn = YkSheet("入力", True)
+    If wsIn Is Nothing Then
+        YkMsg "「入力」シートを用意できませんでした。" & vbCrLf & _
+              "詳細: " & YkLastErr & vbCrLf & _
+              "ブックのシート構成が保護されていないか確認してください。既存データは変更していません。"
+        Exit Sub
+    End If
+    YkWriteRC wsIn, 1, 1, "拠点", True, True
+    YkWriteRC wsIn, 1, 2, "送信元IP", True, True
+    YkWriteRC wsIn, 1, 3, "宛先IP", True, True
+    YkWriteRC wsIn, 1, 4, "サービス", True, True
+    YkWriteRC wsIn, 1, 6, "要件表をA2からそのまま貼って「ポリシーを作成」を押してください。列は固定（拠点/送信元IP/宛先IP/サービス）。下はダミー値です。", True, False
+    ' ダミー入力: 既存ヒット・重複・ポート集約・グループ経由ヒット・一部既存・未登録IP・新規
+    YkWriteRow wsIn, 2, Array("00拠点", "192.0.2.11", "192.0.2.12", "TCP/22")
+    YkWriteRow wsIn, 3, Array("00拠点", "192.0.2.11", "192.0.2.12", "TCP/22")
+    YkWriteRow wsIn, 4, Array("00拠点", "192.0.2.11", "192.0.2.13", "TCP/443")
+    YkWriteRow wsIn, 5, Array("00拠点", "192.0.2.11", "192.0.2.13", "TCP/22")
+    YkWriteRow wsIn, 6, Array("00拠点", "192.0.2.13", "192.0.2.12", "TCP/443")
+    YkWriteRow wsIn, 7, Array("01拠点", "192.0.2.21", "192.0.2.22", "TCP/22")
+    YkWriteRow wsIn, 8, Array("01拠点", "192.0.2.21", "192.0.2.22", "TCP/5432")
+    YkWriteRow wsIn, 9, Array("00拠点", "192.0.2.99", "192.0.2.12", "TCP/22")
+    YkWriteRow wsIn, 10, Array("02拠点", "192.0.2.31", "192.0.2.32", "UDP/53")
+    YkSetWidth wsIn, "A", 14
+    YkSetWidth wsIn, "B", 18
+    YkSetWidth wsIn, "C", 18
+    YkSetWidth wsIn, "D", 16
+    YkSetWidth wsIn, "F", 60
+
+    stepName = "DBシート作成"
+    Set wsDb = YkSheet("DB", True)
+    If wsDb Is Nothing Then
+        YkMsg "「DB」シートを用意できませんでした。" & vbCrLf & "詳細: " & YkLastErr
+        Exit Sub
+    End If
+    YkWriteRC wsDb, 1, 1, "DB（マスター）5拠点分をこの1シートに入れる。拠点列で振り分ける。下はダミー値です。", True, True
+    r = 3
+    YkWriteRC wsDb, r, 1, "【アドレスオブジェクト】", True, True: r = r + 1
+    YkWriteRow wsDb, r, Array("拠点", "名前", "IP"): r = r + 1
+    YkWriteRow wsDb, r, Array("00拠点", "なになに機#1 Webサーバ", "192.0.2.11"): r = r + 1
+    YkWriteRow wsDb, r, Array("00拠点", "なになに機#2 DBサーバ", "192.0.2.12"): r = r + 1
+    YkWriteRow wsDb, r, Array("00拠点", "なになに機#3 Webサーバ", "192.0.2.13"): r = r + 1
+    YkWriteRow wsDb, r, Array("01拠点", "なになに機#1 Webサーバ", "192.0.2.21"): r = r + 1
+    YkWriteRow wsDb, r, Array("01拠点", "なになに機#2 DBサーバ", "192.0.2.22"): r = r + 1
+    YkWriteRow wsDb, r, Array("02拠点", "なになに機#1 Webサーバ", "192.0.2.31"): r = r + 1
+    YkWriteRow wsDb, r, Array("02拠点", "なになに機#2 DBサーバ", "192.0.2.32"): r = r + 1
+    YkWriteRow wsDb, r, Array("03拠点", "なになに機#1 Webサーバ", "192.0.2.41"): r = r + 1
+    YkWriteRow wsDb, r, Array("03拠点", "なになに機#2 DBサーバ", "192.0.2.42"): r = r + 1
+    YkWriteRow wsDb, r, Array("04拠点", "なになに機#1 Webサーバ", "192.0.2.51"): r = r + 1
+    YkWriteRow wsDb, r, Array("04拠点", "なになに機#2 DBサーバ", "192.0.2.52"): r = r + 2
+    YkWriteRC wsDb, r, 1, "【アドレスグループ】", True, True: r = r + 1
+    YkWriteRow wsDb, r, Array("拠点", "名前", "中身（カンマ区切り）"): r = r + 1
+    YkWriteRow wsDb, r, Array("00拠点", "AG-WEB-00", "なになに機#1 Webサーバ,なになに機#3 Webサーバ"): r = r + 1
+    YkWriteRow wsDb, r, Array("01拠点", "AG-DB-01", "なになに機#2 DBサーバ"): r = r + 2
+    YkWriteRC wsDb, r, 1, "【サービスオブジェクト】", True, True: r = r + 1
+    YkWriteRow wsDb, r, Array("名前", "プロトコル", "ポート"): r = r + 1
+    YkWriteRow wsDb, r, Array("SVC-TCP-22", "TCP", "22"): r = r + 1
+    YkWriteRow wsDb, r, Array("SVC-TCP-80", "TCP", "80"): r = r + 1
+    YkWriteRow wsDb, r, Array("SVC-TCP-443", "TCP", "443"): r = r + 1
+    YkWriteRow wsDb, r, Array("SVC-TCP-5432", "TCP", "5432"): r = r + 1
+    YkWriteRow wsDb, r, Array("SVC-UDP-53", "UDP", "53"): r = r + 2
+    YkWriteRC wsDb, r, 1, "【サービスグループ】", True, True: r = r + 1
+    YkWriteRow wsDb, r, Array("名前", "中身（カンマ区切り）"): r = r + 1
+    YkWriteRow wsDb, r, Array("SG-WEB", "SVC-TCP-80,SVC-TCP-443"): r = r + 1
+    YkWriteRow wsDb, r, Array("SG-ADMIN", "SVC-TCP-22"): r = r + 2
+    YkWriteRC wsDb, r, 1, "【既存ポリシー】", True, True: r = r + 1
+    YkWriteRow wsDb, r, Array("拠点", "ポリシー名", "送信元", "宛先", "サービス"): r = r + 1
+    YkWriteRow wsDb, r, Array("00拠点", "POLICY-100", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkWriteRow wsDb, r, Array("00拠点", "POLICY-101", "AG-WEB-00", "なになに機#2 DBサーバ", "SG-WEB"): r = r + 1
+    YkWriteRow wsDb, r, Array("01拠点", "POLICY-200", "なになに機#1 Webサーバ", "なになに機#2 DBサーバ", "SVC-TCP-22"): r = r + 1
+    YkSetWidth wsDb, "A", 16
+    YkSetWidth wsDb, "B", 30
+    YkSetWidth wsDb, "C", 44
+    YkSetWidth wsDb, "D", 30
+    YkSetWidth wsDb, "E", 20
+
+    stepName = "出力シート作成"
+    Set wsOut = YkSheet("出力", True)
+    If wsOut Is Nothing Then
+        YkMsg "「出力」シートを用意できませんでした。" & vbCrLf & "詳細: " & YkLastErr
+        Exit Sub
+    End If
+    YkSetWidth wsOut, "A", 24
+    YkSetWidth wsOut, "B", 16
+    YkSetWidth wsOut, "C", 30
+    YkSetWidth wsOut, "D", 44
+    YkSetWidth wsOut, "E", 24
+    YkSetWidth wsOut, "F", 10
+    YkSetWidth wsOut, "G", 44
+
+    stepName = "ボタン作成"
+    YkDeleteAllButtons wsIn
+    btnOk = YkAddButton(wsIn)
+
+    On Error Resume Next
+    wsIn.Activate
+    Err.Clear
+    On Error GoTo ErrH
+
+    If btnOk Then
+        YkMsg "準備できました。" & vbCrLf & _
+              "「入力」シートのダミー値のまま「ポリシーを作成」を押すと、" & vbCrLf & _
+              "「出力」シートにオブジェクト一覧とポリシー一覧が出ます。"
+    Else
+        YkMsg "シートは用意できましたが、ボタンを作れませんでした。" & vbCrLf & _
+              "詳細: " & YkLastErr & vbCrLf & _
+              "Alt+F8 → MakeYoukenPolicy でも作成できます。"
+    End If
+    Exit Sub
+ErrH:
+    YkMsg "準備でエラーになりました。" & vbCrLf & _
+          "発生箇所: " & stepName & " / エラー" & Err.Number & ": " & Err.Description
+End Sub
