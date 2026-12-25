@@ -3,6 +3,8 @@
 ' マクロ名: AddShokigyoExcelSlides
 ' 開いているプレゼンテーションの最後に3枚追加します
 
+Private gSx As Single, gSy As Single
+
 Sub AddShokigyoExcelSlides()
     Dim pres As Presentation, sld As Slide
     On Error Resume Next
@@ -11,8 +13,8 @@ Sub AddShokigyoExcelSlides()
     If pres Is Nothing Then
         Set pres = Presentations.Add
     End If
-    pres.PageSetup.SlideWidth = 960
-    pres.PageSetup.SlideHeight = 540
+    gSx = pres.PageSetup.SlideWidth / 960
+    gSy = pres.PageSetup.SlideHeight / 540
 
     ' 追加1: 入力シート
     Set sld = pres.Slides.Add(pres.Slides.Count + 1, ppLayoutBlank)
@@ -56,11 +58,11 @@ End Sub
 
 Private Sub Bar2(sld As Slide, title As String)
     Dim shp As Shape
-    Set shp = sld.Shapes.AddShape(msoShapeRectangle, 0, 0, 960, 64)
+    Set shp = sld.Shapes.AddShape(msoShapeRectangle, 0, 0, 960 * gSx, 64 * gSy)
     shp.Fill.Solid
     shp.Fill.ForeColor.RGB = RGB(84, 130, 53)
     shp.Line.Visible = msoFalse
-    Set shp = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, 30, 12, 900, 40)
+    Set shp = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, 30 * gSx, 12 * gSy, 900 * gSx, 40 * gSy)
     With shp.TextFrame
         .WordWrap = msoTrue
         .TextRange.Text = title
@@ -73,7 +75,7 @@ End Sub
 Private Sub Txt2(sld As Slide, x As Single, y As Single, w As Single, h As Single, _
                  txt As String, sz As Single)
     Dim shp As Shape
-    Set shp = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, x, y, w, h)
+    Set shp = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, x * gSx, y * gSy, w * gSx, h * gSy)
     With shp.TextFrame
         .WordWrap = msoTrue
         .TextRange.Text = txt
@@ -89,7 +91,7 @@ Private Sub Row2(sld As Slide, x As Single, y As Single, w As Single, h As Singl
     n = UBound(parts) - LBound(parts) + 1
     cw = w / n
     For i = 0 To n - 1
-        Set shp = sld.Shapes.AddShape(msoShapeRectangle, x + cw * i, y, cw, h)
+        Set shp = sld.Shapes.AddShape(msoShapeRectangle, (x + cw * i) * gSx, y * gSy, cw * gSx, h * gSy)
         shp.Fill.Solid
         If isHead Then
             shp.Fill.ForeColor.RGB = RGB(84, 130, 53)
