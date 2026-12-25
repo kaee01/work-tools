@@ -1,15 +1,18 @@
-' 小企業 変更管理表変換 VBA（2026-12-25・対象拠点マスター種別列／CLxx検索版・ダミー30行入り）
+' 小企業 変更管理表変換 VBA（2026-12-25・種別を除いて照合／未登録は対象拠点空欄でそのまま出力版・ダミー30行入り）
 ' 小企業の要件表をコピペすると、変更管理表の形（対象拠点＋10列＝11列）に変換する。
 ' 入力（「入力」シート、15列）:
 '   送信元: 所属／機器名／IPv4／IPv6／NW名
 '   送信先: 所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的／備考
 ' 対象拠点マスター（「対象拠点マスター」シート）:
-'   A列=種別（CL・OP等）、B列=所属、C列=対象拠点。4行目から下へ何行でも手で追加できる
-'   （空行・種別空欄があっても読む）。同じ種別＋所属が重複したら下の行が優先。
-'   入力の所属は「CLxx」形式（種別＋所属。例: CL00拠点#1）で書く。種別＋所属で検索して
-'   対象拠点を引く（種別なしの所属だけでも引ける。送信元所属が未登録なら送信先所属で引く。
-'   どちらも未登録なら「未登録」と出す）。旧版（A所属／B対象拠点）のマスターはSetupで
-'   自動で右へずらして種別列を作る。
+'   A列=対象拠点、B列=種別（CL・OP等）、C列=所属（ほにゃらら部分）。
+'   4行目から下へ何行でも手で追加できる
+'   （空行・空欄があっても読む）。同じ所属が重複したら下の行が優先。
+'   入力の所属は「CLほにゃらら」形式（種別＋所属。例: CL00拠点#1）。種別（CL・OP等）を
+'   除いた「ほにゃらら」部分だけでマスターと照合するので、種別が違っても同じ対象拠点に
+'   紐づく。送信元所属で引けなければ送信先所属で引く。どちらも未登録ならエラーにせず、
+'   対象拠点だけ空欄にして入力値をそのまま出力する（新規はマスターに無くて当たり前）。
+'   旧版（A種別／B所属／C対象拠点、A所属／B対象拠点）のマスターもそのまま読める
+'   （種別列は照合に使わない）。
 ' 出力（「出力」シート、11列・2段見出し）:
 '   対象拠点（A列）
 '   送信元カテゴリ: 所属／機器名
@@ -23,14 +26,14 @@
 ' ・集約した行の送信元所属・送信先所属セルには、束ねた所属全部を改行区切りで
 '   同じセルに記載する（重複所属は1回だけ。例: CL00拠点#1／CL00拠点#2／CL01拠点#1）。
 '   機器名は集約しても消さない。目的・備考は先頭行の値を出す。
-' ・対象拠点が未登録の行は、所属が違う行同士ではまとめない。
+' ・対象拠点が空欄（未登録）の行は、所属が違う行同士ではまとめない。
 ' 使い方:
 ' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
 ' 2. F12 → Excelマクロ有効ブック（.xlsm）で保存する
 ' 3. Alt+F8 → SetupShokigyo を実行
 '    （「入力」「対象拠点マスター」「出力」シートと「変更管理表を作成」ボタンができる。
 '      最初はダミー値入り）
-' 4. 「対象拠点マスター」シートに種別（CL・OP等）／所属／対象拠点の対応を書く（下へ追加OK）
+' 4. 「対象拠点マスター」シートにA対象拠点／B種別／C所属（ほにゃらら部分）を書く（下へ追加OK）
 ' 5. 「入力」シートの6行目から下に、要件表のデータ行をコピペする
 '    （見出し行ごと貼ってもよい。見出し行は自動で読み飛ばす）
 ' 6. 「変更管理表を作成」ボタンを押すと「出力」シートに変更管理表が出る（押すたび上書き）
@@ -290,13 +293,29 @@ Sub SkWriteOutputHeaders(ws As Worksheet, onlyIfEmpty As Boolean)
     SkBorders ws, "A3:K4"
 End Sub
 
-Sub SkWriteMasterHeaders(ws As Worksheet, onlyIfEmpty As Boolean)
-    ' 対象拠点マスター: 3行目=見出し（A種別 / B所属 / C対象拠点）、4行目から下にデータ
-    SkWriteCell ws, "A3", "種別", onlyIfEmpty, True
-    SkWriteCell ws, "B3", "所属", onlyIfEmpty, True
-    SkWriteCell ws, "C3", "対象拠点", onlyIfEmpty, True
-    SkStyleHeader ws, "A3:C3", RGB(84, 130, 53), RGB(255, 255, 255)
-    SkBorders ws, "A3:C3"
+Sub SkWriteMasterHeaders(ws As Worksheet, onlyIfEmpty As Boolean, layout As String)
+    ' 対象拠点マスター: 3行目=見出し、4行目から下にデータ。
+    ' 新形式は A対象拠点 / B種別 / C所属（ほにゃらら部分）。
+    ' 旧形式のデータがあるブックでは、既存データを壊さないよう旧形式の見出しのままにする。
+    If layout = "legacyKindFirst" Then
+        SkWriteCell ws, "A3", "種別", onlyIfEmpty, True
+        SkWriteCell ws, "B3", "所属", onlyIfEmpty, True
+        SkWriteCell ws, "C3", "対象拠点", onlyIfEmpty, True
+        SkStyleHeader ws, "A3:C3", RGB(84, 130, 53), RGB(255, 255, 255)
+        SkBorders ws, "A3:C3"
+    ElseIf layout = "legacyAffFirst" Then
+        SkWriteCell ws, "A3", "所属", onlyIfEmpty, True
+        SkWriteCell ws, "B3", "対象拠点", onlyIfEmpty, True
+        SkWriteCell ws, "C3", "", False, False
+        SkStyleHeader ws, "A3:B3", RGB(84, 130, 53), RGB(255, 255, 255)
+        SkBorders ws, "A3:B3"
+    Else
+        SkWriteCell ws, "A3", "対象拠点", onlyIfEmpty, True
+        SkWriteCell ws, "B3", "種別", onlyIfEmpty, True
+        SkWriteCell ws, "C3", "所属", onlyIfEmpty, True
+        SkStyleHeader ws, "A3:C3", RGB(84, 130, 53), RGB(255, 255, 255)
+        SkBorders ws, "A3:C3"
+    End If
 End Sub
 
 Sub SkSetInputWidths(ws As Worksheet)
@@ -331,10 +350,19 @@ Sub SkSetOutputWidths(ws As Worksheet)
     SkSetWidth ws, "K", 18
 End Sub
 
-Sub SkSetMasterWidths(ws As Worksheet)
-    SkSetWidth ws, "A", 12
-    SkSetWidth ws, "B", 24
-    SkSetWidth ws, "C", 24
+Sub SkSetMasterWidths(ws As Worksheet, layout As String)
+    If layout = "legacyKindFirst" Then
+        SkSetWidth ws, "A", 12
+        SkSetWidth ws, "B", 24
+        SkSetWidth ws, "C", 24
+    ElseIf layout = "legacyAffFirst" Then
+        SkSetWidth ws, "A", 24
+        SkSetWidth ws, "B", 24
+    Else
+        SkSetWidth ws, "A", 24
+        SkSetWidth ws, "B", 12
+        SkSetWidth ws, "C", 24
+    End If
 End Sub
 
 ' ---------- 変換本体 ----------
@@ -365,19 +393,91 @@ Sub SkMasterPut(masterKey() As String, masterVal() As String, _
     masterVal(h) = tgt
 End Sub
 
+Function SkIsKindLetter(ch As String) As Boolean
+    ' 種別に使う英字かどうか（半角・全角のA-Z / a-z）。
+    Dim code As Long
+    If ch = "" Then
+        SkIsKindLetter = False
+        Exit Function
+    End If
+    code = AscW(ch) And &HFFFF
+    SkIsKindLetter = (code >= 65 And code <= 90) Or _
+                     (code >= 97 And code <= 122) Or _
+                     (code >= 65313 And code <= 65338) Or _
+                     (code >= 65345 And code <= 65370)
+End Function
+
+Function SkTrimKindSeparator(s As String) As String
+    ' 種別と所属の間の区切り（空白・-・_・/等）があれば落とす。
+    Dim t As String
+    t = Trim(s)
+    Do While Len(t) > 0
+        If InStr(1, " -_/¥・", Left(t, 1), vbBinaryCompare) > 0 Then
+            t = Trim(Mid(t, 2))
+        Else
+            Exit Do
+        End If
+    Loop
+    SkTrimKindSeparator = t
+End Function
+
+Function SkStripKind2(aff As String) As String
+    ' 先頭の種別2文字（CL・OP等）を除いた「ほにゃらら」部分を返す。
+    ' 例: CL00拠点#1 → 00拠点#1、OP00拠点#2 → 00拠点#2。
+    ' 先頭2文字が英字でない、または除くと空になる場合は元の値を返す。
+    If Len(aff) > 2 And SkIsKindLetter(Left(aff, 1)) And _
+       SkIsKindLetter(Mid(aff, 2, 1)) Then
+        SkStripKind2 = SkTrimKindSeparator(Mid(aff, 3))
+        If SkStripKind2 = "" Then SkStripKind2 = aff
+    Else
+        SkStripKind2 = aff
+    End If
+End Function
+
+Function SkStripKindAll(aff As String) As String
+    ' 先頭の英字が2文字より長い種別でも除けるよう、英字の並び全部を除いた形も返す。
+    ' 例: ABC00拠点#1 → 00拠点#1。全部英字なら元の値を返す。
+    Dim i As Long
+    i = 1
+    Do While i <= Len(aff) And SkIsKindLetter(Mid(aff, i, 1))
+        i = i + 1
+    Loop
+    If i > 1 And i <= Len(aff) Then
+        SkStripKindAll = SkTrimKindSeparator(Mid(aff, i))
+        If SkStripKindAll = "" Then SkStripKindAll = aff
+    Else
+        SkStripKindAll = aff
+    End If
+End Function
+
+Sub SkMasterPutAffiliation(masterKey() As String, masterVal() As String, _
+                           ByRef masterCnt As Long, aff As String, tgt As String)
+    ' マスターの所属を、そのままの形と種別を除いた形の両方で登録する。
+    ' マスター側にCL付きで書いてあっても、入力側の種別違いで引けるようにするため。
+    Dim cand As String
+    SkMasterPut masterKey, masterVal, masterCnt, "P:" & UCase(aff), tgt
+    cand = SkStripKind2(aff)
+    If cand <> aff Then
+        SkMasterPut masterKey, masterVal, masterCnt, "P:" & UCase(cand), tgt
+    End If
+    cand = SkStripKindAll(aff)
+    If cand <> aff And cand <> SkStripKind2(aff) Then
+        SkMasterPut masterKey, masterVal, masterCnt, "P:" & UCase(cand), tgt
+    End If
+End Sub
+
 Sub SkLoadMaster(masterKey() As String, masterVal() As String, ByRef masterCnt As Long)
-    ' 「対象拠点マスター」シートを読む。新形式: A列=種別、B列=所属、C列=対象拠点。
-    ' 旧形式（A列=所属、B列=対象拠点）も見出しで見分けて読む（Setup前でも変換できる）。
-    ' 見出し行・空行・空欄セルは読み飛ばす（空欄があってもエラーにしない）。
-    ' 登録キー: 種別＋所属（例 CL00拠点#1）と、所属だけの両方。同じキーは下の行が優先。
+    ' 「対象拠点マスター」シートを読む。
+    ' 新形式: A列=対象拠点、B列=種別（CL・OP等）、C列=所属（ほにゃらら部分）。
+    ' 旧形式: A種別／B所属／C対象拠点、または A所属／B対象拠点 も読める。
+    ' 種別列は照合に使わない。見出し行・空行・空欄セルは読み飛ばす
+    ' （空欄があってもエラーにしない）。同じ所属が重複したら下の行が優先。
     Dim ws As Worksheet, ur As Range, lastRow As Long, r As Long
-    Dim kind As String, aff As String, tgt As String, oldLayout As Boolean
+    Dim aff As String, tgt As String, layout As String
+    Dim aVal As String, bVal As String, cVal As String
     masterCnt = 0
     Set ws = SkSheet("対象拠点マスター", False)
     If ws Is Nothing Then Exit Sub
-    ' 見出しで新旧を見分ける（A3=所属 かつ B3=対象拠点 なら旧形式）
-    oldLayout = (SkCellText(ws.Cells(3, 1)) = "所属" And _
-                 SkCellText(ws.Cells(3, 2)) = "対象拠点")
     lastRow = 0
     On Error Resume Next
     Set ur = ws.UsedRange
@@ -387,38 +487,69 @@ Sub SkLoadMaster(masterKey() As String, masterVal() As String, ByRef masterCnt A
     Err.Clear
     On Error GoTo 0
     If lastRow > 20000 Then lastRow = 20000
+    ' 見出しで形式を見分ける。見出しが無い場合はデータの入り方で推定する。
+    If SkCellText(ws.Cells(3, 1)) = "対象拠点" And _
+       SkCellText(ws.Cells(3, 2)) = "種別" And _
+       SkCellText(ws.Cells(3, 3)) = "所属" Then
+        layout = "new"
+    ElseIf SkCellText(ws.Cells(3, 1)) = "種別" And _
+           SkCellText(ws.Cells(3, 2)) = "所属" And _
+           SkCellText(ws.Cells(3, 3)) = "対象拠点" Then
+        layout = "legacyKindFirst"
+    ElseIf SkCellText(ws.Cells(3, 1)) = "所属" And _
+           SkCellText(ws.Cells(3, 2)) = "対象拠点" Then
+        layout = "legacyAffFirst"
+    Else
+        layout = "legacyAffFirst"
+        For r = 4 To lastRow
+            aVal = SkCellText(ws.Cells(r, 1))
+            bVal = SkCellText(ws.Cells(r, 2))
+            cVal = SkCellText(ws.Cells(r, 3))
+            If cVal <> "" Then
+                If Len(aVal) = 2 And SkIsKindLetter(Left(aVal, 1)) And _
+                   SkIsKindLetter(Mid(aVal, 2, 1)) And Left(cVal, 4) = "対象拠点" Then
+                    layout = "legacyKindFirst"
+                Else
+                    layout = "new"
+                End If
+                Exit For
+            End If
+        Next r
+    End If
     For r = 2 To lastRow
-        If oldLayout Then
-            kind = ""
+        If layout = "legacyKindFirst" Then
+            aff = SkCellText(ws.Cells(r, 2))
+            tgt = SkCellText(ws.Cells(r, 3))
+        ElseIf layout = "legacyAffFirst" Then
             aff = SkCellText(ws.Cells(r, 1))
             tgt = SkCellText(ws.Cells(r, 2))
         Else
-            kind = SkCellText(ws.Cells(r, 1))
-            aff = SkCellText(ws.Cells(r, 2))
-            tgt = SkCellText(ws.Cells(r, 3))
+            tgt = SkCellText(ws.Cells(r, 1))
+            aff = SkCellText(ws.Cells(r, 3))
         End If
-        If aff <> "" And tgt <> "" And aff <> "所属" And kind <> "種別" And _
-           tgt <> "対象拠点" Then
-            If kind <> "" Then
-                SkMasterPut masterKey, masterVal, masterCnt, _
-                            "C:" & UCase(kind & aff), tgt
-            End If
-            SkMasterPut masterKey, masterVal, masterCnt, "P:" & aff, tgt
+        If aff <> "" And tgt <> "" And aff <> "所属" And aff <> "種別" And _
+           tgt <> "対象拠点" And Left(aff, 2) <> "所属" Then
+            SkMasterPutAffiliation masterKey, masterVal, masterCnt, aff, tgt
         End If
     Next r
 End Sub
 
 Function SkLookupMaster(masterKey() As String, masterVal() As String, aff As String) As String
-    ' 入力の所属（CLxx形式＝種別＋所属、または所属だけ）から対象拠点を引く。未登録なら空文字。
-    Dim h As Long, probe As Long, key As String, tryNo As Long
+    ' 入力の所属（CLほにゃらら形式）から対象拠点を引く。
+    ' 種別（CL・OP等）を除いた「ほにゃらら」部分で照合するので、
+    ' 種別が違っても同じ対象拠点に紐づく。未登録・空欄なら空文字（エラーにしない）。
+    Dim h As Long, probe As Long, key As String, tryNo As Long, cand As String
     SkLookupMaster = ""
     If aff = "" Then Exit Function
-    For tryNo = 1 To 2
+    For tryNo = 1 To 3
         If tryNo = 1 Then
-            key = "C:" & UCase(aff)
+            cand = SkStripKind2(aff)
+        ElseIf tryNo = 2 Then
+            cand = aff
         Else
-            key = "P:" & aff
+            cand = SkStripKindAll(aff)
         End If
+        key = "P:" & UCase(cand)
         h = SkHashOf(key)
         probe = 0
         Do While masterKey(h) <> "" And masterKey(h) <> key And probe < 65536
@@ -597,8 +728,9 @@ Sub SkConvert(showMsg As Boolean)
             target = SkLookupMaster(masterKey, masterVal, v(1))
             If target = "" Then target = SkLookupMaster(masterKey, masterVal, v(6))
             If target = "" Then
-                target = "未登録"
-                targetKey = "未登録:" & v(1) & "/" & v(6)
+                ' 未登録でもエラーにしない。対象拠点だけ空欄にして入力値はそのまま出す。
+                target = ""
+                targetKey = "対象拠点空欄:" & v(1) & "/" & v(6)
                 unregCnt = unregCnt + 1
             Else
                 targetKey = target
@@ -656,9 +788,9 @@ Sub SkConvert(showMsg As Boolean)
     stepName = "出力書き込み"
     summary = "入力 " & inCnt & "行 → 出力 " & outCnt & "件（集約 " & dupCnt & "件）"
     If unregCnt > 0 Then
-        summary = summary & "／対象拠点未登録 " & unregCnt & "行"
+        summary = summary & "／対象拠点空欄（未登録） " & unregCnt & "行"
     End If
-    SkWriteCell wsOut, "A1", "小企業 変更管理表（対象拠点＋10列。集約した所属はセル内改行。IPは出力しない）", False, True
+    SkWriteCell wsOut, "A1", "小企業 変更管理表（対象拠点＋10列。集約した所属はセル内改行。未登録は対象拠点空欄で入力値そのまま。IPは出力しない）", False, True
     SkWriteCell wsOut, "A2", summary, False, False
     SkWriteOutputHeaders wsOut, False
     SkSetOutputWidths wsOut
@@ -701,7 +833,7 @@ Sub SkConvert(showMsg As Boolean)
             SkMsg "変更管理表を作成しました。" & vbCrLf & _
                   summary & vbCrLf & _
                   "ネットワーク名と関連ポリシーは空欄です。必要なら手で書いてください。" & _
-                  IIf(unregCnt > 0, vbCrLf & "対象拠点が「未登録」の行があります。「対象拠点マスター」シートに種別／所属を追加してください（入力の所属はCLxx形式）。", "")
+                  IIf(unregCnt > 0, vbCrLf & "対象拠点が空欄の行があります。未登録でも入力値はそのまま出力しています。必要なら「対象拠点マスター」シートに所属（ほにゃらら部分）を追加してください。", "")
         End If
     End If
     Exit Sub
@@ -765,7 +897,7 @@ End Function
 
 Sub SetupShokigyo()
     Dim stepName As String, wsIn As Worksheet, wsOut As Worksheet, btnOk As Boolean
-    Dim wsMaster As Worksheet, dummyMaster As Variant, hasMaster As Boolean
+    Dim wsMaster As Worksheet, dummyMaster As Variant, hasMaster As Boolean, masterLayout As String
     Dim dummy As Variant, i As Long, parts As Variant, c As Long
     Dim hasData As Boolean, urIn As Range, rr As Long, cc As Long
     On Error GoTo ErrH
@@ -780,7 +912,7 @@ Sub SetupShokigyo()
         Exit Sub
     End If
     SkWriteCell wsIn, "A1", "小企業 要件表入力（15列）→ 変更管理表（対象拠点＋10列）へ変換", False, True
-    SkWriteCell wsIn, "A2", "要件表のデータ行を6行目から下にコピペしてください（見出し行ごと貼っても読み飛ばします）。列は固定: 送信元（所属／機器名／IPv4／IPv6／NW名）、送信先（所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的／備考）。マクロは別添コードを貼って.xlsmで保存し、Alt+F8 → SetupShokigyo を実行し、所属はCLxx形式（種別＋所属。例 CL00拠点#1）で書き、「対象拠点マスター」シートで種別／所属→対象拠点を紐づけてから「変更管理表を作成」を押してください。下はダミー30行です（束ねられる行・束ねられない行入り。実データを貼る前にダミー行を消してください）。", True, False
+    SkWriteCell wsIn, "A2", "要件表のデータ行を6行目から下にコピペしてください（見出し行ごと貼っても読み飛ばします）。列は固定: 送信元（所属／機器名／IPv4／IPv6／NW名）、送信先（所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的／備考）。マクロは別添コードを貼って.xlsmで保存し、Alt+F8 → SetupShokigyo を実行し、所属はCLほにゃらら形式（種別＋所属。例 CL00拠点#1）で書き、「対象拠点マスター」シート（A対象拠点／B種別／C所属）で所属（ほにゃらら部分）→対象拠点を紐づけてから「変更管理表を作成」を押してください。下はダミー30行です（束ねられる行・束ねられない行入り。実データを貼る前にダミー行を消してください）。", True, False
     SkWriteCell wsIn, "A3", "（ボタンはSetup実行後にここに出ます）", True, False
     SkWriteInputHeaders wsIn, True
     SkSetInputWidths wsIn
@@ -869,33 +1001,9 @@ Sub SetupShokigyo()
     wsMaster.Move After:=wsIn
     Err.Clear
     On Error GoTo ErrH
-    SkWriteCell wsMaster, "A1", "小企業 対象拠点マスター（種別／所属 → 対象拠点）", False, True
-    SkWriteCell wsMaster, "A2", "A列に種別（CL・OP等）、B列に所属、C列に対象拠点を書いてください。4行目から下へ何行でも手で追加できます（空行・空欄があっても読みます）。同じ種別＋所属が重複したら下の行が優先です。入力の所属はCLxx形式（種別＋所属。例 CL00拠点#1）で検索して、出力の対象拠点列に出します。下はダミー12件です（実値に書き換えてください）。", False, False
-    ' 旧版マスター（A所属／B対象拠点）なら、データを右へずらして左端に種別列を作る
-    If SkCellText(wsMaster.Cells(3, 1)) = "所属" And _
-       SkCellText(wsMaster.Cells(3, 2)) = "対象拠点" Then
-        On Error Resume Next
-        Set urIn = wsMaster.UsedRange
-        If Err.Number = 0 And Not urIn Is Nothing Then
-            For rr = urIn.Row + urIn.Rows.Count - 1 To 4 Step -1
-                If rr <= 20000 Then
-                    SkWriteRC wsMaster, rr, 3, SkCellText(wsMaster.Cells(rr, 2)), False, False
-                    SkWriteRC wsMaster, rr, 2, SkCellText(wsMaster.Cells(rr, 1)), False, False
-                    SkWriteRC wsMaster, rr, 1, "", False, False
-                End If
-            Next rr
-        End If
-        Err.Clear
-        On Error GoTo ErrH
-    End If
-    SkWriteMasterHeaders wsMaster, False
-    SkSetMasterWidths wsMaster
-    On Error Resume Next
-    wsMaster.Rows(2).RowHeight = 58
-    wsMaster.Range("A2").WrapText = True
-    Err.Clear
-    On Error GoTo ErrH
-    ' マスター欄に既にデータがあれば、ダミーを足して混ぜない
+    ' 既存マスターの形式とデータ有無を先に見る。
+    ' 新形式は A対象拠点／B種別／C所属。旧形式にデータがあれば壊さずそのまま使う
+    ' （照合では種別列を使わない）。データが無ければ新形式にする。
     hasMaster = False
     On Error Resume Next
     Set urIn = wsMaster.UsedRange
@@ -913,19 +1021,71 @@ Sub SetupShokigyo()
     End If
     Err.Clear
     On Error GoTo ErrH
+    If Not hasMaster Then
+        masterLayout = "new"
+    ElseIf SkCellText(wsMaster.Cells(3, 1)) = "対象拠点" And _
+           SkCellText(wsMaster.Cells(3, 2)) = "種別" And _
+           SkCellText(wsMaster.Cells(3, 3)) = "所属" Then
+        masterLayout = "new"
+    ElseIf SkCellText(wsMaster.Cells(3, 1)) = "種別" And _
+           SkCellText(wsMaster.Cells(3, 2)) = "所属" And _
+           SkCellText(wsMaster.Cells(3, 3)) = "対象拠点" Then
+        masterLayout = "legacyKindFirst"
+    ElseIf SkCellText(wsMaster.Cells(3, 1)) = "所属" And _
+           SkCellText(wsMaster.Cells(3, 2)) = "対象拠点" Then
+        masterLayout = "legacyAffFirst"
+    Else
+        ' 見出しが無いデータは、C列の有無と値の形で推定して壊さない
+        masterLayout = "legacyAffFirst"
+        On Error Resume Next
+        Set urIn = wsMaster.UsedRange
+        If Err.Number = 0 And Not urIn Is Nothing Then
+            For rr = 4 To urIn.Row + urIn.Rows.Count - 1
+                If SkCellText(wsMaster.Cells(rr, 3)) <> "" Then
+                    If Len(SkCellText(wsMaster.Cells(rr, 1))) = 2 And _
+                       SkIsKindLetter(Left(SkCellText(wsMaster.Cells(rr, 1)), 1)) And _
+                       Left(SkCellText(wsMaster.Cells(rr, 3)), 4) = "対象拠点" Then
+                        masterLayout = "legacyKindFirst"
+                    Else
+                        masterLayout = "new"
+                    End If
+                    Exit For
+                End If
+            Next rr
+        End If
+        Err.Clear
+        On Error GoTo ErrH
+    End If
+    If masterLayout = "legacyKindFirst" Then
+        SkWriteCell wsMaster, "A1", "小企業 対象拠点マスター（所属 → 対象拠点。種別列は照合に使いません）", False, True
+        SkWriteCell wsMaster, "A2", "B列の所属（ほにゃらら部分）で対象拠点を引くので、A列の種別（CL・OP等）は照合に使いません。入力の所属がCLほにゃらら形式でも、種別を除いた部分だけで照合します。マスターに無い所属はエラーにせず、対象拠点だけ空欄にして入力値をそのまま出力します。4行目から下へ何行でも手で追加できます（空行・空欄があっても読みます）。同じ所属が重複したら下の行が優先です。", False, False
+    ElseIf masterLayout = "legacyAffFirst" Then
+        SkWriteCell wsMaster, "A1", "小企業 対象拠点マスター（所属 → 対象拠点）", False, True
+        SkWriteCell wsMaster, "A2", "A列の所属（ほにゃらら部分）で対象拠点を引く旧形式です。入力の所属がCLほにゃらら形式でも、種別を除いた部分だけで照合します。マスターに無い所属はエラーにせず、対象拠点だけ空欄にして入力値をそのまま出力します。4行目から下へ何行でも手で追加できます（空行・空欄があっても読みます）。同じ所属が重複したら下の行が優先です。", False, False
+    Else
+        SkWriteCell wsMaster, "A1", "小企業 対象拠点マスター（A対象拠点／B種別／C所属）", False, True
+        SkWriteCell wsMaster, "A2", "A列に対象拠点、B列に種別（CL・OP等）、C列に所属（ほにゃらら部分。例 00拠点#1）を書いてください。入力の所属がCLほにゃらら形式（例 CL00拠点#1）でも、種別を除いた部分だけでC列と照合するので、種別が違っても同じ対象拠点に紐づきます（B列の種別は照合に使いません）。マスターに無い所属はエラーにせず、対象拠点だけ空欄にして入力値をそのまま出力します。4行目から下へ何行でも手で追加できます（空行・空欄があっても読みます）。同じ所属が重複したら下の行が優先です。下はダミー12件です（実値に書き換えてください）。", False, False
+    End If
+    SkWriteMasterHeaders wsMaster, False, masterLayout
+    SkSetMasterWidths wsMaster, masterLayout
+    On Error Resume Next
+    wsMaster.Rows(2).RowHeight = 58
+    wsMaster.Range("A2").WrapText = True
+    Err.Clear
+    On Error GoTo ErrH
     ReDim dummyMaster(0 To 11)
-    dummyMaster(0) = "CL" & vbTab & "00拠点#1" & vbTab & "対象拠点01"
-    dummyMaster(1) = "CL" & vbTab & "00拠点#2" & vbTab & "対象拠点01"
-    dummyMaster(2) = "CL" & vbTab & "01拠点#1" & vbTab & "対象拠点01"
-    dummyMaster(3) = "OP" & vbTab & "03拠点#1" & vbTab & "対象拠点02"
-    dummyMaster(4) = "OP" & vbTab & "03拠点#2" & vbTab & "対象拠点02"
-    dummyMaster(5) = "OP" & vbTab & "04拠点#1" & vbTab & "対象拠点02"
-    dummyMaster(6) = "CL" & vbTab & "06拠点#1" & vbTab & "対象拠点03"
-    dummyMaster(7) = "CL" & vbTab & "06拠点#2" & vbTab & "対象拠点03"
-    dummyMaster(8) = "CL" & vbTab & "07拠点#1" & vbTab & "対象拠点03"
-    dummyMaster(9) = "OP" & vbTab & "09拠点#1" & vbTab & "対象拠点04"
-    dummyMaster(10) = "OP" & vbTab & "09拠点#2" & vbTab & "対象拠点04"
-    dummyMaster(11) = "OP" & vbTab & "10拠点#1" & vbTab & "対象拠点04"
+    dummyMaster(0) = "対象拠点01" & vbTab & "CL" & vbTab & "00拠点#1"
+    dummyMaster(1) = "対象拠点01" & vbTab & "CL" & vbTab & "00拠点#2"
+    dummyMaster(2) = "対象拠点01" & vbTab & "CL" & vbTab & "01拠点#1"
+    dummyMaster(3) = "対象拠点02" & vbTab & "OP" & vbTab & "03拠点#1"
+    dummyMaster(4) = "対象拠点02" & vbTab & "OP" & vbTab & "03拠点#2"
+    dummyMaster(5) = "対象拠点02" & vbTab & "OP" & vbTab & "04拠点#1"
+    dummyMaster(6) = "対象拠点03" & vbTab & "CL" & vbTab & "06拠点#1"
+    dummyMaster(7) = "対象拠点03" & vbTab & "CL" & vbTab & "06拠点#2"
+    dummyMaster(8) = "対象拠点03" & vbTab & "CL" & vbTab & "07拠点#1"
+    dummyMaster(9) = "対象拠点04" & vbTab & "OP" & vbTab & "09拠点#1"
+    dummyMaster(10) = "対象拠点04" & vbTab & "OP" & vbTab & "09拠点#2"
+    dummyMaster(11) = "対象拠点04" & vbTab & "OP" & vbTab & "10拠点#1"
     If Not hasMaster Then
         For i = LBound(dummyMaster) To UBound(dummyMaster)
             parts = Split(CStr(dummyMaster(i)), vbTab)
@@ -943,7 +1103,7 @@ Sub SetupShokigyo()
               "発生箇所: " & stepName & " / " & SkLastErr
         Exit Sub
     End If
-    SkWriteCell wsOut, "A1", "小企業 変更管理表（対象拠点＋10列。集約した所属はセル内改行。IPは出力しない）", False, True
+    SkWriteCell wsOut, "A1", "小企業 変更管理表（対象拠点＋10列。集約した所属はセル内改行。未登録は対象拠点空欄で入力値そのまま。IPは出力しない）", False, True
     SkWriteCell wsOut, "A2", "「変更管理表を作成」を押すと、ここに変更管理表（対象拠点＋10列）が出ます。", True, False
     SkWriteOutputHeaders wsOut, False
     SkSetOutputWidths wsOut
@@ -959,7 +1119,7 @@ Sub SetupShokigyo()
 
     If btnOk Then
         SkMsg "準備できました。" & vbCrLf & _
-              "「対象拠点マスター」シートで種別／所属→対象拠点を確認し、" & vbCrLf & _
+              "「対象拠点マスター」シート（A対象拠点／B種別／C所属）を確認し、" & vbCrLf & _
               "「入力」シートに要件表をコピペして「変更管理表を作成」を押してください。"
     Else
         SkMsg "シートは用意できましたが、ボタンを作れませんでした。" & vbCrLf & _
