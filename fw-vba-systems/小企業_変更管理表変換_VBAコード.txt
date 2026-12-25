@@ -1,4 +1,4 @@
-' 小企業 変更管理表変換 VBA（2026-12-25・対象拠点マスター／集約対応版・ダミー値入り）
+' 小企業 変更管理表変換 VBA（2026-12-25・対象拠点マスター／集約対応版・ダミー30行入り）
 ' 小企業の要件表をコピペすると、変更管理表の形（対象拠点＋10列＝11列）に変換する。
 ' 入力（「入力」シート、15列）:
 '   送信元: 所属／機器名／IPv4／IPv6／NW名
@@ -670,7 +670,7 @@ Sub SetupShokigyo()
         Exit Sub
     End If
     SkWriteCell wsIn, "A1", "小企業 要件表入力（15列）→ 変更管理表（対象拠点＋10列）へ変換", False, True
-    SkWriteCell wsIn, "A2", "要件表のデータ行を6行目から下にコピペしてください（見出し行ごと貼っても読み飛ばします）。列は固定: 送信元（所属／機器名／IPv4／IPv6／NW名）、送信先（所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的／備考）。マクロは別添コードを貼って.xlsmで保存し、Alt+F8 → SetupShokigyo を実行し、「対象拠点マスター」シートで所属→対象拠点を紐づけてから「変更管理表を作成」を押してください。下はダミー値です（実データを貼る前にダミー行を消してください）。", True, False
+    SkWriteCell wsIn, "A2", "要件表のデータ行を6行目から下にコピペしてください（見出し行ごと貼っても読み飛ばします）。列は固定: 送信元（所属／機器名／IPv4／IPv6／NW名）、送信先（所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的／備考）。マクロは別添コードを貼って.xlsmで保存し、Alt+F8 → SetupShokigyo を実行し、「対象拠点マスター」シートで所属→対象拠点を紐づけてから「変更管理表を作成」を押してください。下はダミー30行です（束ねられる行・束ねられない行入り。実データを貼る前にダミー行を消してください）。", True, False
     SkWriteCell wsIn, "A3", "（ボタンはSetup実行後にここに出ます）", True, False
     SkWriteInputHeaders wsIn, True
     SkSetInputWidths wsIn
@@ -702,20 +702,40 @@ Sub SetupShokigyo()
     On Error GoTo ErrH
 
     ' ダミーは行継続を使わず1行ずつ代入する（Excel VBAは行継続25行まででエラーになるため）
-    ' 各行はタブ区切り15列（送信元5列＋送信先10列）。2行目は1行目と重複、
-    ' 9行目は所属だけ違うが同じ対象拠点（集約の確認用）、
-    ' 10行目は対象拠点が違うので集約されない（確認用）
-    ReDim dummy(0 To 9)
-    dummy(0) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::11" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::12" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
-    dummy(1) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::11" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::12" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
-    dummy(2) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::11" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::12" & vbTab & "NW-B" & vbTab & "SSH" & vbTab & "22" & vbTab & "TCP" & vbTab & "保守用SSH" & vbTab & ""
-    dummy(3) = "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::12" & vbTab & "NW-B" & vbTab & "00拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::13" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続" & vbTab & "要確認"
-    dummy(4) = "01拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "01拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "UDP" & vbTab & "名前解決" & vbTab & ""
-    dummy(5) = "00拠点" & vbTab & "なになにWebサーバ#2" & vbTab & "192.0.2.14" & vbTab & "2001:db8::14" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.15" & vbTab & "2001:db8::15" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
-    dummy(6) = "02拠点" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "" & vbTab & "00拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::13" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視" & vbTab & "IPv6なし"
-    dummy(7) = "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::12" & vbTab & "NW-B" & vbTab & "00拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::13" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "5432" & vbTab & "TCP" & vbTab & "DB接続" & vbTab & ""
-    dummy(8) = "01拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "01拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
-    dummy(9) = "03拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.41" & vbTab & "2001:db8::41" & vbTab & "NW-A" & vbTab & "03拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.42" & vbTab & "2001:db8::42" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
+    ' 各行はタブ区切り15列（送信元5列＋送信先10列）。ダミー30行:
+    ' 完全重複・所属違いでも同じ対象拠点なら束ねる行と、対象拠点違い・機器違い・
+    ' ポート違い・TCP/UDP違い・向きが逆で束ねない行、マスター未登録の行を混ぜてある
+    ReDim dummy(0 To 29)
+    dummy(0) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
+    dummy(1) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "完全重複（束ねる）"
+    dummy(2) = "01拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "01拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "所属違い・同じ対象拠点（束ねる）"
+    dummy(3) = "02拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "NW-A" & vbTab & "02拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.32" & vbTab & "2001:db8::20" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "所属違い・同じ対象拠点（束ねる）"
+    dummy(4) = "03拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.41" & vbTab & "2001:db8::29" & vbTab & "NW-A" & vbTab & "03拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.42" & vbTab & "2001:db8::2a" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "対象拠点違い（束ねない）"
+    dummy(5) = "04拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.51" & vbTab & "2001:db8::33" & vbTab & "NW-A" & vbTab & "04拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.52" & vbTab & "2001:db8::34" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "所属違い・同じ対象拠点（束ねる）"
+    dummy(6) = "06拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.71" & vbTab & "2001:db8::47" & vbTab & "NW-A" & vbTab & "06拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.72" & vbTab & "2001:db8::48" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "対象拠点違い（束ねない）"
+    dummy(7) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "SSH" & vbTab & "22" & vbTab & "TCP" & vbTab & "保守用SSH" & vbTab & ""
+    dummy(8) = "01拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "01拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "SSH" & vbTab & "22" & vbTab & "TCP" & vbTab & "保守用SSH" & vbTab & "所属違い（束ねる）"
+    dummy(9) = "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "00拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続" & vbTab & "要確認"
+    dummy(10) = "01拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "01拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.23" & vbTab & "2001:db8::17" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続" & vbTab & "所属違い（束ねる）"
+    dummy(11) = "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "00拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "5432" & vbTab & "TCP" & vbTab & "DB接続" & vbTab & "ポート違い（束ねない）"
+    dummy(12) = "03拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.42" & vbTab & "2001:db8::2a" & vbTab & "NW-B" & vbTab & "03拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.43" & vbTab & "2001:db8::2b" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続" & vbTab & "対象拠点違い（束ねない）"
+    dummy(13) = "00拠点" & vbTab & "なになにWebサーバ#2" & vbTab & "192.0.2.16" & vbTab & "2001:db8::10" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.17" & vbTab & "2001:db8::11" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "号機違い（束ねない）"
+    dummy(14) = "01拠点" & vbTab & "なになにWebサーバ#2" & vbTab & "192.0.2.26" & vbTab & "" & vbTab & "NW-A" & vbTab & "01拠点" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.27" & vbTab & "2001:db8::1b" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "所属違い（束ねる）"
+    dummy(15) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.17" & vbTab & "2001:db8::11" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "送信先機器違い（束ねない）"
+    dummy(16) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "HTTP" & vbTab & "80" & vbTab & "TCP" & vbTab & "HTTP通信" & vbTab & "プロトコル・ポート違い（束ねない）"
+    dummy(17) = "02拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "NW-A" & vbTab & "02拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.32" & vbTab & "2001:db8::20" & vbTab & "NW-B" & vbTab & "HTTP" & vbTab & "80" & vbTab & "TCP" & vbTab & "HTTP通信" & vbTab & "所属違い（束ねる）"
+    dummy(18) = "01拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "01拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "UDP" & vbTab & "名前解決" & vbTab & ""
+    dummy(19) = "02拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "NW-A" & vbTab & "02拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.32" & vbTab & "2001:db8::20" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "UDP" & vbTab & "名前解決" & vbTab & "所属違い（束ねる）"
+    dummy(20) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "TCP" & vbTab & "名前解決" & vbTab & "TCP・UDP違い（束ねない）"
+    dummy(21) = "02拠点" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.34" & vbTab & "" & vbTab & "" & vbTab & "00拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視" & vbTab & "IPv6なし"
+    dummy(22) = "01拠点" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.24" & vbTab & "" & vbTab & "" & vbTab & "01拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.23" & vbTab & "2001:db8::17" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視" & vbTab & "所属違い（束ねる）"
+    dummy(23) = "06拠点" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.74" & vbTab & "" & vbTab & "" & vbTab & "06拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.73" & vbTab & "2001:db8::49" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視" & vbTab & "対象拠点違い（束ねない）"
+    dummy(24) = "09拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.101" & vbTab & "2001:db8::65" & vbTab & "NW-A" & vbTab & "09拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.102" & vbTab & "2001:db8::66" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "対象拠点違い（束ねない）"
+    dummy(25) = "10拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.111" & vbTab & "2001:db8::6f" & vbTab & "NW-A" & vbTab & "10拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.112" & vbTab & "2001:db8::70" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "所属違い（束ねる）"
+    dummy(26) = "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "向きが逆（束ねない）"
+    dummy(27) = "00拠点" & vbTab & "なになにバックアップサーバ#1" & vbTab & "192.0.2.15" & vbTab & "2001:db8::f" & vbTab & "NW-D" & vbTab & "00拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "バックアップ" & vbTab & "873" & vbTab & "TCP" & vbTab & "バックアップ" & vbTab & ""
+    dummy(28) = "01拠点" & vbTab & "なになにバックアップサーバ#1" & vbTab & "192.0.2.25" & vbTab & "2001:db8::19" & vbTab & "NW-D" & vbTab & "01拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.23" & vbTab & "2001:db8::17" & vbTab & "NW-C" & vbTab & "バックアップ" & vbTab & "873" & vbTab & "TCP" & vbTab & "バックアップ" & vbTab & "所属違い（束ねる）"
+    dummy(29) = "99拠点" & vbTab & "なになにWebサーバ#9" & vbTab & "192.0.2.199" & vbTab & "2001:db8::199" & vbTab & "NW-A" & vbTab & "99拠点" & vbTab & "なになにAPサーバ#9" & vbTab & "192.0.2.199" & vbTab & "2001:db8::199" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "マスター未登録の例"
     If Not hasData Then
         For i = LBound(dummy) To UBound(dummy)
             parts = Split(CStr(dummy(i)), vbTab)
@@ -725,7 +745,7 @@ Sub SetupShokigyo()
                 End If
             Next c
         Next i
-        SkBorders wsIn, "A6:O15"
+        SkBorders wsIn, "A6:O35"
     End If
 
     stepName = "対象拠点マスターシート作成"
@@ -740,7 +760,7 @@ Sub SetupShokigyo()
     Err.Clear
     On Error GoTo ErrH
     SkWriteCell wsMaster, "A1", "小企業 対象拠点マスター（所属 → 対象拠点）", False, True
-    SkWriteCell wsMaster, "A2", "A列に所属、B列に対象拠点を書いてください。4行目から下へ何行でも手で追加できます（空行があっても読みます）。同じ所属が重複したら下の行が優先です。入力行の送信元所属で対象拠点を引いて、出力の対象拠点列に出します。下はダミー値です（実値に書き換えてください）。", True, False
+    SkWriteCell wsMaster, "A2", "A列に所属、B列に対象拠点を書いてください。4行目から下へ何行でも手で追加できます（空行があっても読みます）。同じ所属が重複したら下の行が優先です。入力行の送信元所属で対象拠点を引いて、出力の対象拠点列に出します。下はダミー12件です（実値に書き換えてください）。", True, False
     SkWriteMasterHeaders wsMaster, False
     SkSetMasterWidths wsMaster
     On Error Resume Next
@@ -765,19 +785,26 @@ Sub SetupShokigyo()
     End If
     Err.Clear
     On Error GoTo ErrH
-    ReDim dummyMaster(0 To 4)
+    ReDim dummyMaster(0 To 11)
     dummyMaster(0) = "00拠点" & vbTab & "対象拠点01"
     dummyMaster(1) = "01拠点" & vbTab & "対象拠点01"
     dummyMaster(2) = "02拠点" & vbTab & "対象拠点01"
     dummyMaster(3) = "03拠点" & vbTab & "対象拠点02"
     dummyMaster(4) = "04拠点" & vbTab & "対象拠点02"
+    dummyMaster(5) = "05拠点" & vbTab & "対象拠点02"
+    dummyMaster(6) = "06拠点" & vbTab & "対象拠点03"
+    dummyMaster(7) = "07拠点" & vbTab & "対象拠点03"
+    dummyMaster(8) = "08拠点" & vbTab & "対象拠点03"
+    dummyMaster(9) = "09拠点" & vbTab & "対象拠点04"
+    dummyMaster(10) = "10拠点" & vbTab & "対象拠点04"
+    dummyMaster(11) = "11拠点" & vbTab & "対象拠点04"
     If Not hasMaster Then
         For i = LBound(dummyMaster) To UBound(dummyMaster)
             parts = Split(CStr(dummyMaster(i)), vbTab)
             SkWriteRC wsMaster, 4 + (i - LBound(dummyMaster)), 1, CStr(parts(0)), True, False
             SkWriteRC wsMaster, 4 + (i - LBound(dummyMaster)), 2, CStr(parts(1)), True, False
         Next i
-        SkBorders wsMaster, "A4:B8"
+        SkBorders wsMaster, "A4:B15"
     End If
 
     stepName = "出力シート作成"
