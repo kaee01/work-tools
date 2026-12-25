@@ -1,4 +1,4 @@
-' 小企業 変更管理表変換 VBA（2026-12-25・入力14列版／目的・備考は同じ列）
+' 小企業 変更管理表変換 VBA（2026-12-25・入力14列版／目的・備考は同じ列／エラー9修正版）
 ' 小企業の要件表をコピペすると、変更管理表の形（対象拠点＋10列＝11列）に変換する。
 '
 ' 入力（「入力」シート、14列）:
@@ -35,6 +35,8 @@
 ' ※Setup再実行OK。既存の入力値・マスターは消さない。ダミーは空の時だけ入る。
 ' ※マクロ名: SetupShokigyo=準備、MakeChangeTable=変更管理表を作成（ボタン）
 ' ※実Excel未検証（LibreOfficeで実行テスト済み）。
+' ※エラー9修正: Excelでは &HFFFF がIntegerの-1になり、U+8000以上の漢字（象・通・装等）で
+'   AscWが負→ハッシュが負→配列の添字エラー9になっていた。And 65535 に直し、全添字に範囲ガード追加。
 
 Public SkLastErr As String
 Public SkStep As String
@@ -181,10 +183,10 @@ Function SkNorm(s As String) As String
     outS = ""
     For i = 1 To Len(s)
         ch = Mid(s, i, 1)
-        code = AscW(ch) And &HFFFF
+        code = AscW(ch) And 65535
         If code >= 65281 And code <= 65374 Then
             ch = Chr(code - 65248)
-            code = AscW(ch) And &HFFFF
+            code = AscW(ch) And 65535
         End If
         If code = 12288 Or ch = " " Or ch = vbTab Or ch = vbCr Or ch = vbLf Then
             ' 空白は照合から除く
@@ -201,7 +203,7 @@ Function SkIsAlpha(ch As String) As Boolean
     On Error Resume Next
     SkIsAlpha = False
     If ch = "" Then Exit Function
-    code = AscW(ch) And &HFFFF
+    code = AscW(ch) And 65535
     SkIsAlpha = (code >= 65 And code <= 90) Or _
                 (code >= 97 And code <= 122) Or _
                 (code >= 65313 And code <= 65338) Or _
@@ -251,8 +253,10 @@ Function SkHash(s As String) As Long
     On Error Resume Next
     h = 0
     For i = 1 To Len(s)
-        h = (h * 31 + (AscW(Mid(s, i, 1)) And &HFFFF)) Mod 16384
+        h = (h * 31 + (AscW(Mid(s, i, 1)) And 65535)) Mod 16384
     Next i
+    If h < 0 Then h = h + 16384
+    If h > 16383 Then h = h Mod 16384
     SkHash = h
     Err.Clear
 End Function
@@ -278,9 +282,11 @@ Sub SkMasterAdd(key As String, val As String)
     Dim h As Long, idx As Long
     On Error Resume Next
     If key = "" Or val = "" Then Exit Sub
+    If SkMCap < 1 Then Exit Sub
     h = SkHash(key)
+    If h < 0 Or h > 16383 Then h = 0
     idx = SkMHead(h)
-    Do While idx > 0
+    Do While idx >= 1 And idx <= SkMCnt
         If SkMKey(idx) = key Then
             SkMVal(idx) = val
             Exit Sub
@@ -321,8 +327,9 @@ Function SkMasterLookup(aff As String) As String
         key = SkNorm(cand(i))
         If key <> "" Then
             h = SkHash(key)
+            If h < 0 Or h > 16383 Then h = 0
             idx = SkMHead(h)
-            Do While idx > 0
+            Do While idx >= 1 And idx <= SkMCnt
                 If SkMKey(idx) = key Then
                     SkMasterLookup = SkMVal(idx)
                     Exit Function
@@ -867,7 +874,7 @@ Function SkPickOutputSheet() As Worksheet
     names(10) = "出力_変換結果"
     names(11) = "出力_変換結果2"
     Set SkPickOutputSheet = Nothing
-    For i = 1 To 11
+    For i = LBound(names) To UBound(names)
         Set ws = SkFindSheet(names(i))
         If Not ws Is Nothing Then
             If Not SkIsProtected(ws) Then
@@ -877,7 +884,7 @@ Function SkPickOutputSheet() As Worksheet
         End If
         Err.Clear
     Next i
-    For i = 1 To 11
+    For i = LBound(names) To UBound(names)
         Set ws = SkFindSheet(names(i))
         If ws Is Nothing Then
             Set ws = SkGetOrCreateSheet(names(i))
@@ -953,10 +960,10 @@ Function SkConvert(showMsg As Boolean) As Boolean
                 txt = SkNorm(SkBlockText(block, r, c))
                 txt = Replace(txt, "・", "")
                 txt = Replace(txt, "/", "")
-                If txt = "所属" And affCnt < 4 Then
+                If txt = "所属" And affCnt < UBound(affCols) Then
                     affCnt = affCnt + 1
                     affCols(affCnt) = c
-                ElseIf txt = "機器名" And devCnt < 4 Then
+                ElseIf txt = "機器名" And devCnt < UBound(devCols) Then
                     devCnt = devCnt + 1
                     devCols(devCnt) = c
                 ElseIf txt = "プロトコル" And pCol = 0 Then
@@ -1007,6 +1014,7 @@ Function SkConvert(showMsg As Boolean) As Boolean
     lastRow = SkLastRow(wsIn, maxCol, 300000)
     capRows = lastRow + 16
     If capRows < 256 Then capRows = 256
+    SkStep = "入力読み取り（集約配列の確保）"
     ReDim outData(1 To capRows, 1 To 11)
     ReDim SkOKey(1 To capRows)
     ReDim SkONext(1 To capRows)
@@ -1066,20 +1074,22 @@ Function SkConvert(showMsg As Boolean) As Boolean
                 Else
                     targetKey = SkNorm(target)
                 End If
+                SkStep = "集約判定（入力" & r & "行目）"
                 key = targetKey & Chr(1) & SkNorm(srcDev) & Chr(1) & _
                       SkNorm(dstDev) & Chr(1) & SkNorm(proto) & Chr(1) & _
                       SkPortKey(port) & Chr(1) & SkNorm(tcp)
                 h = SkHash(key)
+                If h < 0 Or h > 16383 Then h = 0
                 idx = SkOHead(h)
                 foundIdx = 0
-                Do While idx > 0
+                Do While idx >= 1 And idx <= outCnt And idx <= capRows
                     If SkOKey(idx) = key Then
                         foundIdx = idx
                         Exit Do
                     End If
                     idx = SkONext(idx)
                 Loop
-                If foundIdx > 0 Then
+                If foundIdx >= 1 And foundIdx <= outCnt And foundIdx <= capRows Then
                     dupCnt = dupCnt + 1
                     outData(foundIdx, 2) = SkAppendAff(outData(foundIdx, 2), srcAff)
                     outData(foundIdx, 4) = SkAppendAff(outData(foundIdx, 4), dstAff)
@@ -1136,7 +1146,9 @@ Function SkConvert(showMsg As Boolean) As Boolean
     SkWriteOutputHeaders wsOut
     SkSetWidths wsOut, "output"
     writeFail = 0
+    If outCnt > capRows Then outCnt = capRows
     If outCnt > 0 Then
+        SkStep = "出力書き込み（データ転記）"
         ReDim outBlock(1 To outCnt, 1 To 11)
         For i = 1 To outCnt
             For c = 1 To 11
@@ -1206,7 +1218,8 @@ ErrH:
     SkAppOn
     If showMsg Then
         SkMsg "変換でエラーになりました。" & vbCrLf & _
-              "発生箇所: " & SkStep & " / エラー" & Err.Number & ": " & Err.Description
+              "発生箇所: " & SkStep & IIf(Erl > 0, " / コード行" & Erl, "") & _
+              " / エラー" & Err.Number & ": " & Err.Description
     End If
     SkConvert = False
 End Function
@@ -1219,7 +1232,8 @@ Sub MakeChangeTable()
 ErrH:
     SkAppOn
     SkMsg "変換でエラーになりました。" & vbCrLf & _
-          "発生箇所: " & SkStep & " / エラー" & Err.Number & ": " & Err.Description
+          "発生箇所: " & SkStep & IIf(Erl > 0, " / コード行" & Erl, "") & _
+          " / エラー" & Err.Number & ": " & Err.Description
 End Sub
 
 Sub SkDeleteButtons(ws As Worksheet)
@@ -1520,5 +1534,6 @@ Sub SetupShokigyo()
 ErrH:
     SkAppOn
     SkMsg "準備でエラーになりました。" & vbCrLf & _
-          "発生箇所: " & SkStep & " / エラー" & Err.Number & ": " & Err.Description
+          "発生箇所: " & SkStep & IIf(Erl > 0, " / コード行" & Erl, "") & _
+          " / エラー" & Err.Number & ": " & Err.Description
 End Sub
