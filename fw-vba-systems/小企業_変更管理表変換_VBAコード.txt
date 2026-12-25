@@ -1,4 +1,4 @@
-' 小企業 変更管理表変換 VBA（2026-12-25・入力14列版／目的・備考は同じ列／エラー9・集約キー修正版）
+' 小企業 変更管理表変換 VBA（2026-12-25・入力14列版／目的・備考は同じ列／エラー9・集約キー・セル書式修正版）
 ' 小企業の要件表をコピペすると、変更管理表の形（対象拠点＋10列＝11列）に変換する。
 '
 ' 入力（「入力」シート、14列）:
@@ -6,6 +6,8 @@
 '   送信先: 所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的・備考
 '   ※小企業では目的と備考は同じなので入力は1列。出力では目的と備考の両方に同じ値を入れる。
 '   ※旧15列（目的と備考が別列）で貼られても、見出し名で判定して止まらずに変換する。
+'   ※貼り付けは「値のみ貼り付け」（Ctrl+Shift+V→値）。書式ごと貼ると
+'     「セル書式が多すぎるため、書式が追加できません」になる。
 ' 対象拠点マスター（「対象拠点マスター」シート）:
 '   A列=対象拠点、B列=種別（CL・OP等）、C列=所属（ほにゃらら部分）。4行目から下へ追加OK。
 '   入力の所属「CLほにゃらら」は種別を除いた部分で照合する（種別が違っても同じ対象拠点）。
@@ -1186,9 +1188,8 @@ Function SkConvert(showMsg As Boolean) As Boolean
     SkUnmergeRange wsOut, 5, 1, oldLast, 11
     On Error Resume Next
     If oldLast >= 5 Then
-        wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(oldLast, 11)).ClearContents
-        Err.Clear
-        wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(oldLast, 11)).WrapText = False
+        ' 値だけでなく書式も消す（書式が溜まると「セル書式が多すぎる」になるため）
+        wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(oldLast, 11)).Clear
         Err.Clear
     End If
     On Error GoTo ErrH
