@@ -1,0 +1,129 @@
+' 小企業 変更管理表変換 使い方スライド 追加分（Excel風説明）
+' 使い方: 既存コードと同じ標準モジュールに貼る → F5
+' マクロ名: AddShokigyoExcelSlides
+' 開いているプレゼンテーションの最後に3枚追加します
+
+Sub AddShokigyoExcelSlides()
+    Dim pres As Presentation, sld As Slide
+    If Presentations.Count = 0 Then
+        Set pres = Presentations.Add
+        pres.PageSetup.SlideWidth = 960
+        pres.PageSetup.SlideHeight = 540
+    Else
+        Set pres = ActivePresentation
+    End If
+
+    ' 追加1: 入力シート（Excel風）
+    Set sld = pres.Slides.Add(pres.Slides.Count + 1, ppLayoutBlank)
+    AddBar2 sld, "入力シート：通信要件資料からコピー＆ペースト"
+    AddTable2 sld, 30, 110, _
+        Array("所属", "機器名", "IPv4", "IPv6", "NW名", "所属", "機器名", "IPv4", "IPv6", "NW名", "プロトコル", "ポート", "TCP/UDP", "目的・備考"), _
+        Array( _
+            Array("CL00拠点#1", "Webサーバ#1", "192.0.2.11", "2001:db8::b", "NW-A", "CL00拠点#1", "APサーバ#1", "192.0.2.12", "2001:db8::c", "NW-B", "HTTPS", "443", "TCP", "HTTPS通信"), _
+            Array("CL00拠点#2", "Webサーバ#1", "192.0.2.21", "2001:db8::15", "NW-A", "CL00拠点#2", "APサーバ#1", "192.0.2.22", "2001:db8::16", "NW-B", "HTTPS", "443", "TCP", "HTTPS通信"), _
+            Array("OP03拠点#1", "Webサーバ#1", "192.0.2.31", "2001:db8::1f", "NW-A", "OP03拠点#1", "APサーバ#1", "192.0.2.32", "2001:db8::20", "NW-B", "HTTPS", "443", "TCP", "HTTPS通信"))
+    AddText2 sld, 50, 380, 860, 90, _
+        "・14列のまま貼る（列を増やさない）" & vbCrLf & _
+        "・見出し行ごと貼っても自動で読み飛ばす", 22
+
+    ' 追加2: 対象拠点マスター（Excel風）
+    Set sld = pres.Slides.Add(pres.Slides.Count + 1, ppLayoutBlank)
+    AddBar2 sld, "対象拠点マスター：所属と対象拠点を紐づける"
+    AddTable2 sld, 230, 120, _
+        Array("A列 対象拠点", "B列 種別", "C列 所属"), _
+        Array( _
+            Array("対象拠点01", "CL", "00拠点#1"), _
+            Array("対象拠点01", "CL", "00拠点#2"), _
+            Array("対象拠点02", "OP", "03拠点#1"))
+    AddText2 sld, 50, 360, 860, 110, _
+        "・入力「CL00拠点#1」はCLを除いた「00拠点#1」で照合" & vbCrLf & _
+        "・マスターに無い所属は対象拠点が空欄になるだけ", 22
+
+    ' 追加3: 出力シート（Excel風・集約）
+    Set sld = pres.Slides.Add(pres.Slides.Count + 1, ppLayoutBlank)
+    AddBar2 sld, "出力シート：同じ通信は1行に集約"
+    AddTable2 sld, 30, 120, _
+        Array("対象拠点", "送信元所属", "送信元機器名", "送信先所属", "送信先機器名", "ネットワーク名", "ポート", "TCP/UDP", "目的", "備考", "関連ポリシー"), _
+        Array( _
+            Array("対象拠点01", "CL00拠点#1" & vbCrLf & "CL00拠点#2" & vbCrLf & "OP03拠点#1", "Webサーバ#1", _
+                  "CL00拠点#1" & vbCrLf & "CL00拠点#2" & vbCrLf & "OP03拠点#1", "APサーバ#1", "", "443", "TCP", "HTTPS通信", "HTTPS通信", ""))
+    AddText2 sld, 50, 380, 860, 90, _
+        "・送信元・送信先・プロトコル・ポート・TCP/UDPが同じ行を集約" & vbCrLf & _
+        "・所属は同じセルに改行で並ぶ", 22
+End Sub
+
+Private Sub AddBar2(sld As Slide, title As String)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddShape(msoShapeRectangle, 0, 0, 960, 64)
+    shp.Fill.Solid
+    shp.Fill.ForeColor.RGB = RGB(84, 130, 53)
+    shp.Line.Visible = msoFalse
+    Set shp = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, 30, 12, 900, 40)
+    With shp.TextFrame
+        .WordWrap = msoTrue
+        .TextRange.Text = title
+        .TextRange.Font.Size = 26
+        .TextRange.Font.Bold = msoTrue
+        .TextRange.Font.Color.RGB = vbWhite
+    End With
+End Sub
+
+Private Sub AddText2(sld As Slide, x As Single, y As Single, w As Single, h As Single, _
+                     txt As String, sz As Single)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, x, y, w, h)
+    With shp.TextFrame
+        .WordWrap = msoTrue
+        .TextRange.Text = txt
+        .TextRange.Font.Size = sz
+        .TextRange.Font.Color.RGB = RGB(51, 51, 51)
+    End With
+End Sub
+
+Private Sub AddTable2(sld As Slide, x As Single, y As Single, _
+                      heads As Variant, rows As Variant)
+    Dim nCol As Long, nRow As Long, r As Long, c As Long
+    Dim shp As Shape, tbl As Table, cell As cell
+    nCol = UBound(heads) - LBound(heads) + 1
+    nRow = UBound(rows) - LBound(rows) + 2
+    Set shp = sld.Shapes.AddTable(nRow, nCol, x, y, 960 - x * 2, 44 * nRow)
+    Set tbl = shp.Table
+    For c = 1 To nCol
+        Set cell = tbl.cell(1, c)
+        cell.Shape.TextFrame.TextRange.Text = CStr(heads(LBound(heads) + c - 1))
+        StyleCell2 cell, True
+    Next c
+    For r = 2 To nRow
+        For c = 1 To nCol
+            Set cell = tbl.cell(r, c)
+            cell.Shape.TextFrame.TextRange.Text = _
+                CStr(rows(LBound(rows) + r - 2)(LBound(rows(LBound(rows))) + c - 1))
+            StyleCell2 cell, False
+        Next c
+        tbl.Rows(r).Height = 52
+    Next r
+    tbl.Rows(1).Height = 40
+End Sub
+
+Private Sub StyleCell2(cell As cell, isHead As Boolean)
+    With cell.Shape
+        .Fill.Solid
+        If isHead Then
+            .Fill.ForeColor.RGB = RGB(84, 130, 53)
+        Else
+            .Fill.ForeColor.RGB = vbWhite
+        End If
+        With .TextFrame
+            .WordWrap = msoTrue
+            .TextRange.Font.Size = 11
+            .TextRange.Font.Bold = IIf(isHead, msoTrue, msoFalse)
+            .TextRange.Font.Color.RGB = IIf(isHead, vbWhite, RGB(51, 51, 51))
+            .TextRange.ParagraphFormat.Alignment = ppAlignCenter
+            .VerticalAnchor = msoAnchorMiddle
+        End With
+    End With
+    cell.Borders(ppBorderTop).ForeColor.RGB = RGB(128, 128, 128)
+    cell.Borders(ppBorderBottom).ForeColor.RGB = RGB(128, 128, 128)
+    cell.Borders(ppBorderLeft).ForeColor.RGB = RGB(128, 128, 128)
+    cell.Borders(ppBorderRight).ForeColor.RGB = RGB(128, 128, 128)
+End Sub
