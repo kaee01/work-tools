@@ -1,0 +1,90 @@
+' 小企業 変更管理表変換 使い方スライド生成 PowerPoint VBA
+' 使い方: PowerPointで Alt+F11 → 挿入 → 標準モジュール → このコードを貼る → F5
+' マクロ名: DrawShokigyoUsage
+
+Sub DrawShokigyoUsage()
+    Dim pres As Presentation, sld As Slide
+    Set pres = Presentations.Add
+    pres.PageSetup.SlideWidth = 960
+    pres.PageSetup.SlideHeight = 540
+
+    ' 1枚目: タイトル
+    Set sld = pres.Slides.Add(1, ppLayoutBlank)
+    AddBar sld, 0, 170, 960, 160
+    AddText sld, 40, 200, 880, 60, "小企業 変更管理表変換ツール", 40, True, vbWhite
+    AddText sld, 40, 265, 880, 40, "使い方", 24, False, vbWhite
+
+    ' 2枚目: 使い方
+    Set sld = pres.Slides.Add(2, ppLayoutBlank)
+    AddBar sld, 0, 0, 960, 64
+    AddText sld, 30, 12, 900, 40, "使い方", 28, True, vbWhite
+    AddBox sld, 30, 180, 190, 110, "通信要件資料" & vbCrLf & "をコピー"
+    AddArrow sld, 230, 225
+    AddBox sld, 290, 180, 190, 110, "「入力」へ" & vbCrLf & "貼り付け"
+    AddArrow sld, 490, 225
+    AddBox sld, 550, 180, 190, 110, "ボタン" & vbCrLf & "「変更管理表を作成」"
+    AddArrow sld, 750, 225
+    AddBox sld, 800, 180, 140, 110, "「出力」に" & vbCrLf & "変更管理表"
+    AddText sld, 50, 350, 860, 80, _
+        "・同じ送信元・送信先・プロトコル・ポート・TCP/UDPは1行に集約" & vbCrLf & _
+        "・所属は同じセルに改行で並ぶ", 22, False, RGB(51, 51, 51)
+
+    ' 3枚目: 注意
+    Set sld = pres.Slides.Add(3, ppLayoutBlank)
+    AddBar sld, 0, 0, 960, 64
+    AddText sld, 30, 12, 900, 40, "注意", 28, True, vbWhite
+    AddText sld, 50, 110, 860, 380, _
+        "・入力は14列のまま。列を増やさない" & vbCrLf & vbCrLf & _
+        "・行の追加・置き換えはOK" & vbCrLf & vbCrLf & _
+        "・対象拠点マスター：A対象拠点／B種別／C所属" & vbCrLf & vbCrLf & _
+        "・マスターに無い所属は対象拠点が空欄になるだけ" & vbCrLf & vbCrLf & _
+        "・シート名は変えない" & vbCrLf & vbCrLf & _
+        "・初回だけ：コード貼付→.xlsm保存→SetupShokigyo実行", _
+        24, False, RGB(51, 51, 51)
+End Sub
+
+Private Sub AddBar(sld As Slide, x As Single, y As Single, w As Single, h As Single)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddShape(msoShapeRectangle, x, y, w, h)
+    shp.Fill.Solid
+    shp.Fill.ForeColor.RGB = RGB(84, 130, 53)
+    shp.Line.Visible = msoFalse
+End Sub
+
+Private Sub AddBox(sld As Slide, x As Single, y As Single, w As Single, h As Single, txt As String)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddShape(msoShapeRoundedRectangle, x, y, w, h)
+    shp.Fill.Solid
+    shp.Fill.ForeColor.RGB = RGB(226, 239, 218)
+    shp.Line.ForeColor.RGB = RGB(84, 130, 53)
+    With shp.TextFrame
+        .WordWrap = msoTrue
+        .TextRange.Text = txt
+        .TextRange.Font.Size = 20
+        .TextRange.Font.Bold = msoTrue
+        .TextRange.Font.Color.RGB = RGB(51, 51, 51)
+        .TextRange.ParagraphFormat.Alignment = ppAlignCenter
+        .VerticalAnchor = msoAnchorMiddle
+    End With
+End Sub
+
+Private Sub AddArrow(sld As Slide, x As Single, y As Single)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddShape(msoShapeRightArrow, x, y, 50, 28)
+    shp.Fill.Solid
+    shp.Fill.ForeColor.RGB = RGB(84, 130, 53)
+    shp.Line.Visible = msoFalse
+End Sub
+
+Private Sub AddText(sld As Slide, x As Single, y As Single, w As Single, h As Single, _
+                    txt As String, sz As Single, bold As Boolean, col As Long)
+    Dim shp As Shape
+    Set shp = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, x, y, w, h)
+    With shp.TextFrame
+        .WordWrap = msoTrue
+        .TextRange.Text = txt
+        .TextRange.Font.Size = sz
+        .TextRange.Font.Bold = IIf(bold, msoTrue, msoFalse)
+        .TextRange.Font.Color.RGB = col
+    End With
+End Sub
