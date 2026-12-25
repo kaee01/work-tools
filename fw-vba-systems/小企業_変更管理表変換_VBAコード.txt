@@ -1,0 +1,817 @@
+' 小企業 変更管理表変換 VBA（2026-12-25・対象拠点マスター／集約対応版・ダミー値入り）
+' 小企業の要件表をコピペすると、変更管理表の形（対象拠点＋10列＝11列）に変換する。
+' 入力（「入力」シート、15列）:
+'   送信元: 所属／機器名／IPv4／IPv6／NW名
+'   送信先: 所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的／備考
+' 対象拠点マスター（「対象拠点マスター」シート）:
+'   A列=所属、B列=対象拠点。4行目から下へ何行でも手で追加できる（空行があっても読む）。
+'   同じ所属が重複したら下の行が優先。入力行の送信元所属で対象拠点を引く
+'   （送信元所属が未登録なら送信先所属で引く。どちらも未登録なら「未登録」と出す）。
+' 出力（「出力」シート、11列・2段見出し）:
+'   対象拠点（A列）
+'   送信元カテゴリ: 所属／機器名
+'   送信先: 所属／機器名
+'   通信種別: ネットワーク名（空欄）／ポート番号／TCP・UDP／目的／備考／関連ポリシー（空欄）
+' IPアドレス（IPv4・IPv6）とNW名とプロトコル名は出力しない。
+' 集約ルール:
+' ・対象拠点が一致し、送信元・送信先の機器名が一致し、プロトコル・ポート番号・
+'   TCP/UDPも一致したら1行にまとめる。所属は差があってもよい
+'   （同じ対象拠点に紐づく別の所属同士でもまとまる）。
+' ・集約した行の所属・目的・備考は、先頭行の値を出す。
+' ・対象拠点が未登録の行は、所属が違う行同士ではまとめない。
+' 使い方:
+' 1. Alt+F11 → 挿入 → 標準モジュール → このコードを全部貼る
+' 2. F12 → Excelマクロ有効ブック（.xlsm）で保存する
+' 3. Alt+F8 → SetupShokigyo を実行
+'    （「入力」「対象拠点マスター」「出力」シートと「変更管理表を作成」ボタンができる。
+'      最初はダミー値入り）
+' 4. 「対象拠点マスター」シートに所属→対象拠点の対応を書く（下へ追加OK）
+' 5. 「入力」シートの6行目から下に、要件表のデータ行をコピペする
+'    （見出し行ごと貼ってもよい。見出し行は自動で読み飛ばす）
+' 6. 「変更管理表を作成」ボタンを押すと「出力」シートに変更管理表が出る（押すたび上書き）
+' 処理の仕様:
+' ・空行は読み飛ばす。見出し行（所属／機器名…、送信元／送信先の大見出し）も読み飛ばす
+' ・ネットワーク名と関連ポリシーは空欄で出力する（後から手で書く欄）
+' ※Setupは再実行OK。既存の入力値・マスター・出力データは消さない（見出しだけ書き直す）。
+'   ダミーは入力欄／マスター欄が空の時だけ入る（実データがあればダミーを足さない）。
+'   実データを貼る前に、ダミー行は消してください。
+'   ボタンは古いものを全削除して付け直すので増えない。
+' ※出力シートが保護されている時は「出力_2」〜「出力_9」に逃がして書き込む。
+' ※マクロ名の対応: SetupShokigyo=準備、MakeChangeTable=変更管理表を作成（ボタン）
+
+Public SkLastErr As String   ' 直近の失敗詳細（MsgBox表示用）
+
+Sub SkMsg(s As String)
+    MsgBox s
+End Sub
+
+Sub SkNoteErr(op As String, sheetName As String, errNum As Long, errDesc As String)
+    SkLastErr = "操作:" & op & " / シート:" & sheetName & _
+                " / エラー" & errNum & ": " & errDesc
+End Sub
+
+Function SkSheet(nm As String, createIt As Boolean) As Worksheet
+    ' 同名シートがあればそれを使う。無ければ作る。失敗しても例外は出さず Nothing を返す。
+    Dim ws As Worksheet, lastSh As Object
+    On Error Resume Next
+    Set ws = ThisWorkbook.Worksheets(nm)
+    If Err.Number = 0 And Not ws Is Nothing Then
+        Err.Clear
+        On Error GoTo 0
+        Set SkSheet = ws
+        Exit Function
+    End If
+    Err.Clear
+    Set ws = Nothing
+    If Not createIt Then
+        On Error GoTo 0
+        Set SkSheet = Nothing
+        Exit Function
+    End If
+    Set lastSh = ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count)
+    Set ws = ThisWorkbook.Worksheets.Add(After:=lastSh)
+    If Err.Number <> 0 Or ws Is Nothing Then
+        SkNoteErr "シート作成", nm, Err.Number, Err.Description
+        Err.Clear
+        On Error GoTo 0
+        Set SkSheet = Nothing
+        Exit Function
+    End If
+    ws.Name = nm
+    If Err.Number <> 0 Then
+        SkNoteErr "シート名設定", nm, Err.Number, Err.Description
+        Err.Clear
+    End If
+    On Error GoTo 0
+    Set SkSheet = ws
+End Function
+
+Function SkCellText(c As Range) As String
+    ' セルの値を文字列で返す。文字列ならそのまま、数値なら整数表記。
+    On Error Resume Next
+    If c Is Nothing Then
+        SkCellText = ""
+        Exit Function
+    End If
+    If IsError(c.Value) Then
+        SkCellText = ""
+    ElseIf IsEmpty(c.Value) Then
+        SkCellText = ""
+    ElseIf VarType(c.Value) = vbString Then
+        SkCellText = Trim(CStr(c.Value))
+    ElseIf IsNumeric(c.Value) Then
+        SkCellText = Format(c.Value, "0")
+    Else
+        SkCellText = Trim(CStr(c.Value))
+    End If
+    If Err.Number <> 0 Then
+        SkCellText = ""
+        Err.Clear
+    End If
+End Function
+
+Function SkWriteCell(ws As Worksheet, addr As String, txt As String, _
+                     onlyIfEmpty As Boolean, bold As Boolean) As Boolean
+    ' 文字列として安全に書く（=始まりでも数式にならないよう書式を先に文字列にする）。
+    ' 結合セルの中・保護シート等で書けない時は例外を出さず False を返す（1004対策）。
+    Dim c As Range, mc As Variant
+    On Error Resume Next
+    Set c = ws.Range(addr)
+    If Err.Number <> 0 Or c Is Nothing Then
+        SkNoteErr "セル参照(" & addr & ")", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        SkWriteCell = False
+        Exit Function
+    End If
+    If onlyIfEmpty Then
+        If SkCellText(c) <> "" Then
+            SkWriteCell = True   ' 既存値を保持
+            Exit Function
+        End If
+    End If
+    ' 結合セルの左上以外には書けない（書くと1004）ので避ける
+    mc = c.MergeCells
+    Err.Clear
+    If Not IsNull(mc) Then
+        If CBool(mc) Then
+            If c.Address <> c.MergeArea.Cells(1, 1).Address Then
+                SkNoteErr "結合セル内への書き込み回避(" & addr & ")", ws.Name, 1004, "結合範囲の左上ではありません"
+                SkWriteCell = False
+                Exit Function
+            End If
+        End If
+    End If
+    Err.Clear
+    If ws.ProtectContents And c.Locked Then
+        SkNoteErr "保護シートへの書き込み(" & addr & ")", ws.Name, 1004, "シートが保護されています"
+        SkWriteCell = False
+        Exit Function
+    End If
+    c.NumberFormat = "@"
+    Err.Clear
+    c.Value = txt
+    If Err.Number <> 0 Then
+        SkNoteErr "セル書き込み(" & addr & ")", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        SkWriteCell = False
+        Exit Function
+    End If
+    If bold Then
+        c.Font.Bold = True
+        Err.Clear
+    End If
+    SkWriteCell = True
+End Function
+
+Function SkWriteRC(ws As Worksheet, r As Long, col As Long, txt As String, _
+                   onlyIfEmpty As Boolean, bold As Boolean) As Boolean
+    Dim addr As String
+    On Error Resume Next
+    addr = ws.Cells(r, col).Address(False, False)
+    If Err.Number <> 0 Or addr = "" Then
+        SkNoteErr "セル参照(行" & r & "列" & col & ")", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        SkWriteRC = False
+        Exit Function
+    End If
+    SkWriteRC = SkWriteCell(ws, addr, txt, onlyIfEmpty, bold)
+End Function
+
+Sub SkSetWidth(ws As Worksheet, col As String, w As Double)
+    On Error Resume Next
+    ws.Columns(col).ColumnWidth = w
+    Err.Clear
+End Sub
+
+Sub SkStyleHeader(ws As Worksheet, addr As String, fillRgb As Long, fontRgb As Long)
+    ' 見出しの色付け（失敗しても処理は止めない）
+    On Error Resume Next
+    ws.Range(addr).Interior.Color = fillRgb
+    Err.Clear
+    ws.Range(addr).Font.Color = fontRgb
+    Err.Clear
+    ws.Range(addr).Font.Bold = True
+    Err.Clear
+    ws.Range(addr).HorizontalAlignment = -4108   ' xlCenter
+    Err.Clear
+End Sub
+
+Sub SkMerge(ws As Worksheet, addr As String)
+    ' 見出しの結合（既に結合済み・保護等で失敗しても処理は止めない）
+    On Error Resume Next
+    ws.Range(addr).Merge
+    Err.Clear
+End Sub
+
+Sub SkUnmerge(ws As Worksheet, addr As String)
+    ' 旧版の見出し結合を解く（失敗しても処理は止めない）
+    On Error Resume Next
+    ws.Range(addr).UnMerge
+    Err.Clear
+End Sub
+
+Sub SkBorders(ws As Worksheet, addr As String)
+    On Error Resume Next
+    ws.Range(addr).Borders.LineStyle = 1   ' xlContinuous
+    Err.Clear
+End Sub
+
+' ---------- 見出しを書く（入力・出力共通） ----------
+
+Sub SkWriteInputHeaders(ws As Worksheet, onlyIfEmpty As Boolean)
+    ' 入力: 4行目=大見出し（送信元 A-E / 送信先 F-O）、5行目=小見出し15列
+    Dim heads As Variant, i As Long
+    SkMerge ws, "A4:E4"
+    SkMerge ws, "F4:O4"
+    SkWriteCell ws, "A4", "送信元", onlyIfEmpty, True
+    SkWriteCell ws, "F4", "送信先", onlyIfEmpty, True
+    SkStyleHeader ws, "A4:E4", RGB(84, 130, 53), RGB(255, 255, 255)
+    SkStyleHeader ws, "F4:O4", RGB(84, 130, 53), RGB(255, 255, 255)
+    ReDim heads(1 To 15)
+    heads(1) = "所属"
+    heads(2) = "機器名"
+    heads(3) = "IPv4"
+    heads(4) = "IPv6"
+    heads(5) = "NW名"
+    heads(6) = "所属"
+    heads(7) = "機器名"
+    heads(8) = "IPv4"
+    heads(9) = "IPv6"
+    heads(10) = "NW名"
+    heads(11) = "プロトコル"
+    heads(12) = "ポート番号"
+    heads(13) = "TCP・UDP"
+    heads(14) = "目的"
+    heads(15) = "備考"
+    For i = 1 To 15
+        SkWriteRC ws, 5, i, CStr(heads(i)), onlyIfEmpty, True
+    Next i
+    SkStyleHeader ws, "A5:O5", RGB(217, 226, 208), RGB(0, 0, 0)
+    SkBorders ws, "A4:O5"
+End Sub
+
+Sub SkWriteOutputHeaders(ws As Worksheet, onlyIfEmpty As Boolean)
+    ' 出力: A列=対象拠点（3-4行目結合）、3行目=大見出し（送信元カテゴリ B-C / 送信先 D-E / 通信種別 F-K）、
+    '       4行目=小見出し（B-Kの10列）
+    Dim heads As Variant, i As Long
+    SkUnmerge ws, "A3:K4"
+    SkMerge ws, "A3:A4"
+    SkMerge ws, "B3:C3"
+    SkMerge ws, "D3:E3"
+    SkMerge ws, "F3:K3"
+    SkWriteCell ws, "A3", "対象拠点", onlyIfEmpty, True
+    SkWriteCell ws, "B3", "送信元カテゴリ", onlyIfEmpty, True
+    SkWriteCell ws, "D3", "送信先", onlyIfEmpty, True
+    SkWriteCell ws, "F3", "通信種別", onlyIfEmpty, True
+    SkStyleHeader ws, "A3:A4", RGB(84, 130, 53), RGB(255, 255, 255)
+    SkStyleHeader ws, "B3:C3", RGB(84, 130, 53), RGB(255, 255, 255)
+    SkStyleHeader ws, "D3:E3", RGB(84, 130, 53), RGB(255, 255, 255)
+    SkStyleHeader ws, "F3:K3", RGB(84, 130, 53), RGB(255, 255, 255)
+    ReDim heads(1 To 10)
+    heads(1) = "所属"
+    heads(2) = "機器名"
+    heads(3) = "所属"
+    heads(4) = "機器名"
+    heads(5) = "ネットワーク名"
+    heads(6) = "ポート番号"
+    heads(7) = "TCP・UDP"
+    heads(8) = "目的"
+    heads(9) = "備考"
+    heads(10) = "関連ポリシー"
+    For i = 1 To 10
+        SkWriteRC ws, 4, i + 1, CStr(heads(i)), onlyIfEmpty, True
+    Next i
+    SkStyleHeader ws, "B4:K4", RGB(217, 226, 208), RGB(0, 0, 0)
+    SkBorders ws, "A3:K4"
+End Sub
+
+Sub SkWriteMasterHeaders(ws As Worksheet, onlyIfEmpty As Boolean)
+    ' 対象拠点マスター: 3行目=見出し（A所属 / B対象拠点）、4行目から下にデータ
+    SkWriteCell ws, "A3", "所属", onlyIfEmpty, True
+    SkWriteCell ws, "B3", "対象拠点", onlyIfEmpty, True
+    SkStyleHeader ws, "A3:B3", RGB(84, 130, 53), RGB(255, 255, 255)
+    SkBorders ws, "A3:B3"
+End Sub
+
+Sub SkSetInputWidths(ws As Worksheet)
+    SkSetWidth ws, "A", 14
+    SkSetWidth ws, "B", 24
+    SkSetWidth ws, "C", 16
+    SkSetWidth ws, "D", 18
+    SkSetWidth ws, "E", 12
+    SkSetWidth ws, "F", 14
+    SkSetWidth ws, "G", 24
+    SkSetWidth ws, "H", 16
+    SkSetWidth ws, "I", 18
+    SkSetWidth ws, "J", 12
+    SkSetWidth ws, "K", 14
+    SkSetWidth ws, "L", 12
+    SkSetWidth ws, "M", 10
+    SkSetWidth ws, "N", 20
+    SkSetWidth ws, "O", 20
+End Sub
+
+Sub SkSetOutputWidths(ws As Worksheet)
+    SkSetWidth ws, "A", 16
+    SkSetWidth ws, "B", 14
+    SkSetWidth ws, "C", 24
+    SkSetWidth ws, "D", 14
+    SkSetWidth ws, "E", 24
+    SkSetWidth ws, "F", 16
+    SkSetWidth ws, "G", 12
+    SkSetWidth ws, "H", 10
+    SkSetWidth ws, "I", 20
+    SkSetWidth ws, "J", 20
+    SkSetWidth ws, "K", 18
+End Sub
+
+Sub SkSetMasterWidths(ws As Worksheet)
+    SkSetWidth ws, "A", 24
+    SkSetWidth ws, "B", 24
+End Sub
+
+' ---------- 変換本体 ----------
+
+Function SkHashOf(s As String) As Long
+    Dim i As Long, h As Long, ch As Long
+    h = 0
+    For i = 1 To Len(s)
+        ch = AscW(Mid(s, i, 1)) And &HFFFF
+        h = (h * 31 + ch) Mod 65536
+    Next i
+    SkHashOf = h
+End Function
+
+Sub SkLoadMaster(masterKey() As String, masterVal() As String, ByRef masterCnt As Long)
+    ' 「対象拠点マスター」シートの A列=所属、B列=対象拠点 を全部読む。
+    ' 見出し行・空行は読み飛ばす。同じ所属が重複したら下の行が優先。
+    Dim ws As Worksheet, ur As Range, lastRow As Long, r As Long
+    Dim aff As String, tgt As String, h As Long, probe As Long
+    masterCnt = 0
+    Set ws = SkSheet("対象拠点マスター", False)
+    If ws Is Nothing Then Exit Sub
+    lastRow = 0
+    On Error Resume Next
+    Set ur = ws.UsedRange
+    If Err.Number = 0 And Not ur Is Nothing Then
+        lastRow = ur.Row + ur.Rows.Count - 1
+    End If
+    Err.Clear
+    On Error GoTo 0
+    If lastRow > 20000 Then lastRow = 20000
+    For r = 2 To lastRow
+        aff = SkCellText(ws.Cells(r, 1))
+        tgt = SkCellText(ws.Cells(r, 2))
+        If aff <> "" And tgt <> "" And aff <> "所属" Then
+            h = SkHashOf(aff)
+            probe = 0
+            Do While masterKey(h) <> "" And masterKey(h) <> aff And probe < 65536
+                h = (h + 1) Mod 65536
+                probe = probe + 1
+            Loop
+            If masterKey(h) = "" Then masterCnt = masterCnt + 1
+            masterKey(h) = aff
+            masterVal(h) = tgt
+        End If
+    Next r
+End Sub
+
+Function SkLookupMaster(masterKey() As String, masterVal() As String, aff As String) As String
+    ' 所属から対象拠点を引く。未登録なら空文字。
+    Dim h As Long, probe As Long
+    SkLookupMaster = ""
+    If aff = "" Then Exit Function
+    h = SkHashOf(aff)
+    probe = 0
+    Do While masterKey(h) <> "" And masterKey(h) <> aff And probe < 65536
+        h = (h + 1) Mod 65536
+        probe = probe + 1
+    Loop
+    If masterKey(h) = aff Then SkLookupMaster = masterVal(h)
+End Function
+
+Function SkIsHeaderRow(v() As String) As Boolean
+    ' 見出し行・タイトル行かどうか（貼り付けで混ざっても読み飛ばす）
+    If v(1) = "所属" And v(2) = "機器名" Then
+        SkIsHeaderRow = True
+    ElseIf v(1) = "送信元" Or v(1) = "送信元カテゴリ" Then
+        SkIsHeaderRow = True
+    ElseIf Left(v(1), 3) = "小企業" Then
+        SkIsHeaderRow = True
+    Else
+        SkIsHeaderRow = False
+    End If
+End Function
+
+Function SkPickOutputSheet() As Worksheet
+    ' 「出力」が保護されていたら「出力_2」〜「出力_9」に逃がす
+    Dim ws As Worksheet, i As Long
+    Set ws = SkSheet("出力", True)
+    If ws Is Nothing Then
+        Set SkPickOutputSheet = Nothing
+        Exit Function
+    End If
+    On Error Resume Next
+    If Not ws.ProtectContents Then
+        Err.Clear
+        Set SkPickOutputSheet = ws
+        Exit Function
+    End If
+    Err.Clear
+    For i = 2 To 9
+        Set ws = SkSheet("出力_" & i, True)
+        If Not ws Is Nothing Then
+            If Not ws.ProtectContents Then
+                Err.Clear
+                Set SkPickOutputSheet = ws
+                Exit Function
+            End If
+        End If
+        Err.Clear
+    Next i
+    Set SkPickOutputSheet = Nothing
+End Function
+
+Sub SkConvert(showMsg As Boolean)
+    Dim stepName As String
+    Dim wsIn As Worksheet, wsOut As Worksheet
+    Dim ur As Range, lastRow As Long, r As Long, c As Long
+    Dim v(1 To 15) As String, o(1 To 11) As String
+    Dim inCnt As Long, outCnt As Long, dupCnt As Long, skipCnt As Long
+    Dim hashKey(0 To 65535) As String, key As String, h As Long, probe As Long
+    Dim masterKey(0 To 65535) As String, masterVal(0 To 65535) As String
+    Dim masterCnt As Long, unregCnt As Long, target As String, targetKey As String
+    Dim summary As String
+    Dim outRows() As String, cap As Long, i As Long, writeFail As Long, oldLast As Long
+    On Error GoTo ErrH
+    SkLastErr = ""
+
+    stepName = "入力シート確認"
+    Set wsIn = SkSheet("入力", False)
+    If wsIn Is Nothing Then
+        If showMsg Then
+            SkMsg "「入力」シートがありません。先に Alt+F8 → SetupShokigyo を実行してください。" & vbCrLf & _
+                  "発生箇所: " & stepName
+        End If
+        Exit Sub
+    End If
+
+    stepName = "対象拠点マスター読み取り"
+    SkLoadMaster masterKey, masterVal, masterCnt
+
+    stepName = "入力読み取り"
+    lastRow = 0
+    On Error Resume Next
+    Set ur = wsIn.UsedRange
+    If Err.Number = 0 And Not ur Is Nothing Then
+        lastRow = ur.Row + ur.Rows.Count - 1
+    End If
+    Err.Clear
+    On Error GoTo ErrH
+    If lastRow > 200000 Then lastRow = 200000
+
+    cap = lastRow + 16
+    If cap < 256 Then cap = 256
+    ReDim outRows(1 To cap, 1 To 11)
+    inCnt = 0
+    outCnt = 0
+    dupCnt = 0
+    skipCnt = 0
+    unregCnt = 0
+
+    For r = 4 To lastRow
+        For c = 1 To 15
+            v(c) = SkCellText(wsIn.Cells(r, c))
+        Next c
+        If v(1) = "" And v(2) = "" And v(6) = "" And v(7) = "" And _
+           v(12) = "" And v(13) = "" Then
+            skipCnt = skipCnt + 1
+        ElseIf SkIsHeaderRow(v) Then
+            skipCnt = skipCnt + 1
+        Else
+            inCnt = inCnt + 1
+            ' 対象拠点を紐づける（送信元所属で引き、未登録なら送信先所属で引く）
+            target = SkLookupMaster(masterKey, masterVal, v(1))
+            If target = "" Then target = SkLookupMaster(masterKey, masterVal, v(6))
+            If target = "" Then
+                target = "未登録"
+                targetKey = "未登録:" & v(1) & "/" & v(6)
+                unregCnt = unregCnt + 1
+            Else
+                targetKey = target
+            End If
+            ' 出力11列へ変換（対象拠点＋10列。IP・NW名・プロトコル名は出さない）
+            o(1) = target  ' 対象拠点
+            o(2) = v(1)    ' 送信元カテゴリ 所属
+            o(3) = v(2)    ' 送信元カテゴリ 機器名
+            o(4) = v(6)    ' 送信先 所属
+            o(5) = v(7)    ' 送信先 機器名
+            o(6) = ""      ' ネットワーク名（空欄）
+            o(7) = v(12)   ' ポート番号
+            o(8) = v(13)   ' TCP・UDP
+            o(9) = v(14)   ' 目的
+            o(10) = v(15)  ' 備考
+            o(11) = ""     ' 関連ポリシー（空欄）
+            ' 集約キー: 対象拠点＋送信元機器名＋送信先機器名＋プロトコル＋ポート番号＋TCP/UDP
+            ' （所属はキーに入れない＝差があってもまとまる）
+            key = targetKey & Chr(1) & v(2) & Chr(1) & v(7) & Chr(1) & _
+                  UCase(v(11)) & Chr(1) & v(12) & Chr(1) & UCase(v(13))
+            h = SkHashOf(key)
+            probe = 0
+            Do While hashKey(h) <> "" And hashKey(h) <> key And probe < 65536
+                h = (h + 1) Mod 65536
+                probe = probe + 1
+            Loop
+            If hashKey(h) = key Then
+                dupCnt = dupCnt + 1
+            Else
+                hashKey(h) = key
+                outCnt = outCnt + 1
+                For c = 1 To 11
+                    outRows(outCnt, c) = o(c)
+                Next c
+            End If
+        End If
+    Next r
+
+    stepName = "出力シート確認"
+    Set wsOut = SkPickOutputSheet()
+    If wsOut Is Nothing Then
+        If showMsg Then
+            SkMsg "出力先シートを用意できませんでした（「出力」〜「出力_9」が全部保護されている等）。" & vbCrLf & _
+                  "発生箇所: " & stepName & " / " & SkLastErr
+        End If
+        Exit Sub
+    End If
+
+    stepName = "出力書き込み"
+    summary = "入力 " & inCnt & "行 → 出力 " & outCnt & "件（集約 " & dupCnt & "件）"
+    If unregCnt > 0 Then
+        summary = summary & "／対象拠点未登録 " & unregCnt & "行"
+    End If
+    SkWriteCell wsOut, "A1", "小企業 変更管理表（対象拠点＋10列。要件表から変換。IPは出力しない）", False, True
+    SkWriteCell wsOut, "A2", summary, False, False
+    SkWriteOutputHeaders wsOut, False
+    SkSetOutputWidths wsOut
+    ' 前回の出力データを消す（5行目から下、A-J列）
+    On Error Resume Next
+    Set ur = wsOut.UsedRange
+    If Err.Number = 0 And Not ur Is Nothing Then
+        oldLast = ur.Row + ur.Rows.Count - 1
+        If oldLast >= 5 Then
+            wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(oldLast, 11)).ClearContents
+        End If
+    End If
+    Err.Clear
+    On Error GoTo ErrH
+
+    writeFail = 0
+    For i = 1 To outCnt
+        For c = 1 To 11
+            If Not SkWriteRC(wsOut, 4 + i, c, outRows(i, c), False, False) Then
+                writeFail = writeFail + 1
+            End If
+        Next c
+    Next i
+    If outCnt > 0 Then
+        SkBorders wsOut, "A5:K" & (4 + outCnt)
+    End If
+
+    On Error Resume Next
+    wsOut.Activate
+    Err.Clear
+    On Error GoTo ErrH
+
+    If showMsg Then
+        If writeFail > 0 Then
+            SkMsg "変更管理表を作成しましたが、書き込めないセルが " & writeFail & " 件ありました。" & vbCrLf & _
+                  summary & vbCrLf & _
+                  "発生箇所: " & stepName & " / " & SkLastErr
+        Else
+            SkMsg "変更管理表を作成しました。" & vbCrLf & _
+                  summary & vbCrLf & _
+                  "ネットワーク名と関連ポリシーは空欄です。必要なら手で書いてください。" & _
+                  IIf(unregCnt > 0, vbCrLf & "対象拠点が「未登録」の行があります。「対象拠点マスター」シートに所属を追加してください。", "")
+        End If
+    End If
+    Exit Sub
+ErrH:
+    If showMsg Then
+        SkMsg "変換でエラーになりました。" & vbCrLf & _
+              "発生箇所: " & stepName & " / エラー" & Err.Number & ": " & Err.Description
+    End If
+End Sub
+
+Sub MakeChangeTable()
+    ' 「変更管理表を作成」ボタン用
+    On Error GoTo ErrH
+    SkConvert True
+    Exit Sub
+ErrH:
+    SkMsg "変換でエラーになりました。" & vbCrLf & _
+          "発生箇所: 変換開始 / エラー" & Err.Number & ": " & Err.Description
+End Sub
+
+' ---------- 準備（Setup） ----------
+
+Sub SkDeleteAllButtons(ws As Worksheet)
+    ' シート上の古いボタンを全削除する（削除できない環境では無限ループしない）
+    Dim guard As Long
+    On Error Resume Next
+    guard = 0
+    Do While ws.Buttons.Count > 0 And guard < 50
+        ws.Buttons(1).Delete
+        If Err.Number <> 0 Then
+            Err.Clear
+            Exit Do
+        End If
+        guard = guard + 1
+    Loop
+    Err.Clear
+End Sub
+
+Function SkAddButton(ws As Worksheet) As Boolean
+    Dim btn As Button, anchor As Range
+    On Error Resume Next
+    Set anchor = ws.Range("A3")
+    Set btn = ws.Buttons.Add(anchor.Left, anchor.Top, 240, 30)
+    If Err.Number <> 0 Or btn Is Nothing Then
+        SkNoteErr "ボタン作成（変更管理表を作成）", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        SkAddButton = False
+        Exit Function
+    End If
+    btn.Caption = "変更管理表を作成"
+    Err.Clear
+    btn.OnAction = "MakeChangeTable"
+    If Err.Number <> 0 Then
+        SkNoteErr "ボタン接続（変更管理表を作成）", ws.Name, Err.Number, Err.Description
+        Err.Clear
+        SkAddButton = False
+        Exit Function
+    End If
+    SkAddButton = True
+End Function
+
+Sub SetupShokigyo()
+    Dim stepName As String, wsIn As Worksheet, wsOut As Worksheet, btnOk As Boolean
+    Dim wsMaster As Worksheet, dummyMaster As Variant, hasMaster As Boolean
+    Dim dummy As Variant, i As Long, parts As Variant, c As Long
+    Dim hasData As Boolean, urIn As Range, rr As Long, cc As Long
+    On Error GoTo ErrH
+    SkLastErr = ""
+
+    stepName = "入力シート作成"
+    Set wsIn = SkSheet("入力", True)
+    If wsIn Is Nothing Then
+        SkMsg "「入力」シートを用意できませんでした。" & vbCrLf & _
+              "発生箇所: " & stepName & " / " & SkLastErr & vbCrLf & _
+              "ブックのシート構成が保護されていないか確認してください。既存データは変更していません。"
+        Exit Sub
+    End If
+    SkWriteCell wsIn, "A1", "小企業 要件表入力（15列）→ 変更管理表（対象拠点＋10列）へ変換", False, True
+    SkWriteCell wsIn, "A2", "要件表のデータ行を6行目から下にコピペしてください（見出し行ごと貼っても読み飛ばします）。列は固定: 送信元（所属／機器名／IPv4／IPv6／NW名）、送信先（所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的／備考）。マクロは別添コードを貼って.xlsmで保存し、Alt+F8 → SetupShokigyo を実行し、「対象拠点マスター」シートで所属→対象拠点を紐づけてから「変更管理表を作成」を押してください。下はダミー値です（実データを貼る前にダミー行を消してください）。", True, False
+    SkWriteCell wsIn, "A3", "（ボタンはSetup実行後にここに出ます）", True, False
+    SkWriteInputHeaders wsIn, True
+    SkSetInputWidths wsIn
+    On Error Resume Next
+    wsIn.Rows(2).RowHeight = 58
+    wsIn.Range("A2").WrapText = True
+    wsIn.Rows(3).RowHeight = 30
+    Err.Clear
+    On Error GoTo ErrH
+
+    ' 入力欄に既にデータがあれば、ダミーを足して混ぜない
+    hasData = False
+    On Error Resume Next
+    Set urIn = wsIn.UsedRange
+    If Err.Number = 0 And Not urIn Is Nothing Then
+        For rr = urIn.Row To urIn.Row + urIn.Rows.Count - 1
+            If rr >= 6 Then
+                For cc = 1 To 15
+                    If SkCellText(wsIn.Cells(rr, cc)) <> "" Then
+                        hasData = True
+                        Exit For
+                    End If
+                Next cc
+            End If
+            If hasData Then Exit For
+        Next rr
+    End If
+    Err.Clear
+    On Error GoTo ErrH
+
+    ' ダミーは行継続を使わず1行ずつ代入する（Excel VBAは行継続25行まででエラーになるため）
+    ' 各行はタブ区切り15列（送信元5列＋送信先10列）。2行目は1行目と重複、
+    ' 9行目は所属だけ違うが同じ対象拠点（集約の確認用）、
+    ' 10行目は対象拠点が違うので集約されない（確認用）
+    ReDim dummy(0 To 9)
+    dummy(0) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::11" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::12" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
+    dummy(1) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::11" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::12" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
+    dummy(2) = "00拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::11" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::12" & vbTab & "NW-B" & vbTab & "SSH" & vbTab & "22" & vbTab & "TCP" & vbTab & "保守用SSH" & vbTab & ""
+    dummy(3) = "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::12" & vbTab & "NW-B" & vbTab & "00拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::13" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続" & vbTab & "要確認"
+    dummy(4) = "01拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "01拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "UDP" & vbTab & "名前解決" & vbTab & ""
+    dummy(5) = "00拠点" & vbTab & "なになにWebサーバ#2" & vbTab & "192.0.2.14" & vbTab & "2001:db8::14" & vbTab & "NW-A" & vbTab & "00拠点" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.15" & vbTab & "2001:db8::15" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
+    dummy(6) = "02拠点" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "" & vbTab & "00拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::13" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視" & vbTab & "IPv6なし"
+    dummy(7) = "00拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::12" & vbTab & "NW-B" & vbTab & "00拠点" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::13" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "5432" & vbTab & "TCP" & vbTab & "DB接続" & vbTab & ""
+    dummy(8) = "01拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "01拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
+    dummy(9) = "03拠点" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.41" & vbTab & "2001:db8::41" & vbTab & "NW-A" & vbTab & "03拠点" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.42" & vbTab & "2001:db8::42" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & ""
+    If Not hasData Then
+        For i = LBound(dummy) To UBound(dummy)
+            parts = Split(CStr(dummy(i)), vbTab)
+            For c = 0 To 14
+                If c <= UBound(parts) Then
+                    SkWriteRC wsIn, 6 + (i - LBound(dummy)), c + 1, CStr(parts(c)), True, False
+                End If
+            Next c
+        Next i
+        SkBorders wsIn, "A6:O15"
+    End If
+
+    stepName = "対象拠点マスターシート作成"
+    Set wsMaster = SkSheet("対象拠点マスター", True)
+    If wsMaster Is Nothing Then
+        SkMsg "「対象拠点マスター」シートを用意できませんでした。" & vbCrLf & _
+              "発生箇所: " & stepName & " / " & SkLastErr
+        Exit Sub
+    End If
+    On Error Resume Next
+    wsMaster.Move After:=wsIn
+    Err.Clear
+    On Error GoTo ErrH
+    SkWriteCell wsMaster, "A1", "小企業 対象拠点マスター（所属 → 対象拠点）", False, True
+    SkWriteCell wsMaster, "A2", "A列に所属、B列に対象拠点を書いてください。4行目から下へ何行でも手で追加できます（空行があっても読みます）。同じ所属が重複したら下の行が優先です。入力行の送信元所属で対象拠点を引いて、出力の対象拠点列に出します。下はダミー値です（実値に書き換えてください）。", True, False
+    SkWriteMasterHeaders wsMaster, False
+    SkSetMasterWidths wsMaster
+    On Error Resume Next
+    wsMaster.Rows(2).RowHeight = 58
+    wsMaster.Range("A2").WrapText = True
+    Err.Clear
+    On Error GoTo ErrH
+    ' マスター欄に既にデータがあれば、ダミーを足して混ぜない
+    hasMaster = False
+    On Error Resume Next
+    Set urIn = wsMaster.UsedRange
+    If Err.Number = 0 And Not urIn Is Nothing Then
+        For rr = urIn.Row To urIn.Row + urIn.Rows.Count - 1
+            If rr >= 4 Then
+                If SkCellText(wsMaster.Cells(rr, 1)) <> "" Or _
+                   SkCellText(wsMaster.Cells(rr, 2)) <> "" Then
+                    hasMaster = True
+                    Exit For
+                End If
+            End If
+        Next rr
+    End If
+    Err.Clear
+    On Error GoTo ErrH
+    ReDim dummyMaster(0 To 4)
+    dummyMaster(0) = "00拠点" & vbTab & "対象拠点01"
+    dummyMaster(1) = "01拠点" & vbTab & "対象拠点01"
+    dummyMaster(2) = "02拠点" & vbTab & "対象拠点01"
+    dummyMaster(3) = "03拠点" & vbTab & "対象拠点02"
+    dummyMaster(4) = "04拠点" & vbTab & "対象拠点02"
+    If Not hasMaster Then
+        For i = LBound(dummyMaster) To UBound(dummyMaster)
+            parts = Split(CStr(dummyMaster(i)), vbTab)
+            SkWriteRC wsMaster, 4 + (i - LBound(dummyMaster)), 1, CStr(parts(0)), True, False
+            SkWriteRC wsMaster, 4 + (i - LBound(dummyMaster)), 2, CStr(parts(1)), True, False
+        Next i
+        SkBorders wsMaster, "A4:B8"
+    End If
+
+    stepName = "出力シート作成"
+    Set wsOut = SkSheet("出力", True)
+    If wsOut Is Nothing Then
+        SkMsg "「出力」シートを用意できませんでした。" & vbCrLf & _
+              "発生箇所: " & stepName & " / " & SkLastErr
+        Exit Sub
+    End If
+    SkWriteCell wsOut, "A1", "小企業 変更管理表（対象拠点＋10列。要件表から変換。IPは出力しない）", False, True
+    SkWriteCell wsOut, "A2", "「変更管理表を作成」を押すと、ここに変更管理表（対象拠点＋10列）が出ます。", True, False
+    SkWriteOutputHeaders wsOut, False
+    SkSetOutputWidths wsOut
+
+    stepName = "ボタン作成"
+    SkDeleteAllButtons wsIn
+    btnOk = SkAddButton(wsIn)
+
+    On Error Resume Next
+    wsIn.Activate
+    Err.Clear
+    On Error GoTo ErrH
+
+    If btnOk Then
+        SkMsg "準備できました。" & vbCrLf & _
+              "「対象拠点マスター」シートで所属→対象拠点を確認し、" & vbCrLf & _
+              "「入力」シートに要件表をコピペして「変更管理表を作成」を押してください。"
+    Else
+        SkMsg "シートは用意できましたが、ボタンを作れませんでした。" & vbCrLf & _
+              "発生箇所: " & stepName & " / " & SkLastErr & vbCrLf & _
+              "Alt+F8 → MakeChangeTable でも変換できます。"
+    End If
+    Exit Sub
+ErrH:
+    SkMsg "準備でエラーになりました。" & vbCrLf & _
+          "発生箇所: " & stepName & " / エラー" & Err.Number & ": " & Err.Description
+End Sub

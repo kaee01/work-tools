@@ -1,4 +1,4 @@
-' 要件表ポリシー集約システム VBA（2026-12-25改訂・ダミー値入り・機器列／TCP・UDPとポート分割／命名マスター対応）
+' 要件表ポリシー集約システム VBA（2026-12-25改訂・ダミー値入り・機器列／TCP・UDPとポート分割／命名マスター・サーバー和名対応）
 ' 要件表の列を貼るだけで、変更管理表に載せるポリシーとオブジェクト一覧を
 ' 毎回同じ形で作る。既存ポリシーに含まれていれば「既存のPOLICY-xxxに
 ' 含まれてます」と判定し、新規作成しない。
@@ -33,10 +33,15 @@
 '   ボタンは古いものを全削除して付け直すので増えない。
 ' ※系統名・拠点名は固定判定しない。ダミー名（A系統/B系統/C系統/その他系統、00拠点〜04拠点）を
 '   実名に変えても、入力とDBの両方で同じ名前にすればそのまま動く。
-' ※拠点マスターは「命名マスター」シートのD・E列（D=拠点 / E=拠点番号）。
+' ※拠点・サーバー和名マスターは「命名マスター」シートのD〜H列
+'   （D=拠点 / E=拠点番号 / F=サーバー和名 / G=IP / H=号機）。
 '   本番で件数が多くても、D6から下へ何行でもコピペしてよい。空行が混ざっても
 '   最後まで全部読み込む（上限20000件）。A・B列の種類・ゾーン略称・テンプレート欄を
-'   潰さない配置にしてある。旧版のA・B列拠点マスターも読めるが、D・E列が優先される。
+'   潰さない配置にしてある。旧版のA・B列拠点マスターも読めるが、D〜H列が優先される。
+'   出力ポリシー一覧の送信元・宛先は、拠点＋IPがこのマスターにあれば
+'   「サーバー和名＋#号機」で表示する（例: なになにWebサーバ#1）。
+'   見つからなければ従来表示（DBのオブジェクト名／新規生成名）のまま。
+'   オブジェクト一覧の名前・既存判定・命名生成は従来どおりで、この表示変換の影響を受けない。
 ' ※種類マスターの略称は「命名マスター」シートB列を書き換えれば変わる
 '   （アドレスオブジェクト=A / アドレスグループ=AG / サービスオブジェクト=S /
 '     サービスグループ=SG / ポリシー=P。ポリシーをPR等に変えてもよい）。
@@ -61,6 +66,8 @@ Private YkEP_Cnt As Long
 ' 命名マスター格納用
 Private YkNM_TypeName(1 To 100) As String, YkNM_TypeCode(1 To 100) As String, YkNM_TypeCnt As Long
 Private YkNM_SiteName(1 To 20000) As String, YkNM_SiteCode(1 To 20000) As String, YkNM_SiteCnt As Long
+Private YkNM_ServerSite(1 To 20000) As String, YkNM_ServerName(1 To 20000) As String
+Private YkNM_ServerIP(1 To 20000) As String, YkNM_ServerUnit(1 To 20000) As String, YkNM_ServerCnt As Long
 Private YkNM_ZoneName(1 To 500) As String, YkNM_ZoneCode(1 To 500) As String, YkNM_ZoneCnt As Long
 Private YkNM_TmplKind(1 To 100) As String, YkNM_TmplText(1 To 100) As String, YkNM_TmplCnt As Long
 Private YkNM_SrcZone As String, YkNM_DstZone As String
@@ -303,17 +310,30 @@ Sub YkWriteRowAt(ws As Worksheet, r As Long, col As Long, vals As Variant)
     Next i
 End Sub
 
+Sub YkWriteRowAtForce(ws As Worksheet, r As Long, col As Long, vals As Variant)
+    ' ダミー行を指定列から上書きで書く（旧ダミー配置からの移行時だけ使う）
+    Dim i As Long
+    For i = LBound(vals) To UBound(vals)
+        YkWriteRC ws, r, col + i - LBound(vals), CStr(vals(i)), False, False
+    Next i
+End Sub
+
 Sub YkSetupNamingSheet(ws As Worksheet)
     ' 命名マスターのダミー初期値を書く。既存値は消さない（空セルだけ）。
-    ' 拠点マスターだけは件数が多いので、A・B列の他の欄を潰さないよう
-    ' D・E列に置き、D6から下へ何行でもコピペできる形にする。
+    ' 拠点・サーバー和名マスターだけは件数が多いので、A・B列の他の欄を潰さないよう
+    ' D〜H列に置き、D6から下へ何行でもコピペできる形にする。
     Dim r As Long, legacySite As Boolean
+    Dim scanData As Variant, scanRow As Long, hasServer As Boolean, dataBlank As Boolean, oldDummySite As Boolean, hasExtraSite As Boolean
     ' 旧版のA・B列拠点マスターが残っているブックでは、D・E列にダミーを書いて
     ' 実値を上書きしない（D・E列へコピペしてもらうまで旧配置のまま読む）
     legacySite = (YkCellText(ws.Cells(12, 1)) = "【拠点マスター】")
     YkWriteRC ws, 1, 1, "命名マスター（ダミー値。実値に置換してください。テンプレートを変えると生成名が変わります）", True, True
     YkWriteRC ws, 2, 1, "使える置換項目: {種類} {拠点番号} {拠点} {系統} {ホスト名} {送信元ゾーン} {宛先ゾーン} {送信元ゾーン略称} {宛先ゾーン略称} {ゾーン略称} {プロトコル} {ポート} {連番} {送信元} {宛先} {サービス}", True, False
-    YkWriteRC ws, 3, 1, "拠点マスターは右のD・E列にD6から下へ何行でもコピペ可（空行が混ざっても全部読み込む）。種類の略称はB列を書き換えれば変わる（例: ポリシー P→PR）。", True, False
+    If YkCellText(ws.Cells(3, 1)) = "拠点マスターは右のD・E列にD6から下へ何行でもコピペ可（空行が混ざっても全部読み込む）。種類の略称はB列を書き換えれば変わる（例: ポリシー P→PR）。" Then
+        YkWriteRC ws, 3, 1, "拠点・サーバー和名マスターは右のD〜H列（拠点／拠点番号／サーバー和名／IP／号機）にD6から下へ何行でもコピペ可（空行が混ざっても全部読み込む）。種類の略称はB列を書き換えれば変わる（例: ポリシー P→PR）。", False, False
+    Else
+        YkWriteRC ws, 3, 1, "拠点・サーバー和名マスターは右のD〜H列（拠点／拠点番号／サーバー和名／IP／号機）にD6から下へ何行でもコピペ可（空行が混ざっても全部読み込む）。種類の略称はB列を書き換えれば変わる（例: ポリシー P→PR）。", True, False
+    End If
     r = 4
     YkWriteRC ws, r, 1, "【種類マスター】", True, True: r = r + 1
     YkWriteRow ws, r, Array("種類", "略称"): r = r + 1
@@ -323,8 +343,19 @@ Sub YkSetupNamingSheet(ws As Worksheet)
     YkWriteRow ws, r, Array("サービスグループ", "SG"): r = r + 1
     YkWriteRow ws, r, Array("ポリシー", "P"): r = r + 2
     ' 旧版でここにあった拠点マスターの場所。今は案内だけ（旧データが残っていても消さない）
-    YkWriteRC ws, r, 1, "【拠点マスターはD・E列】", True, True: r = r + 1
-    YkWriteRow ws, r, Array("D6から下へ何行でもコピペ可", "空行が混ざっても全部読み込む（上限20000件）"): r = r + 7
+    If YkCellText(ws.Cells(r, 1)) = "【拠点マスターはD・E列】" Then
+        YkWriteRC ws, r, 1, "【拠点・サーバー和名マスターはD〜H列】", False, True
+    Else
+        YkWriteRC ws, r, 1, "【拠点・サーバー和名マスターはD〜H列】", True, True
+    End If
+    r = r + 1
+    If YkCellText(ws.Cells(r, 1)) = "D6から下へ何行でもコピペ可" And YkCellText(ws.Cells(r, 2)) = "空行が混ざっても全部読み込む（上限20000件）" Then
+        YkWriteRC ws, r, 1, "D6から下へ何行でもコピペ可（D=拠点/E=拠点番号/F=サーバー和名/G=IP/H=号機）", False, False
+        YkWriteRC ws, r, 2, "空行が混ざっても全部読み込む（上限20000件）。出力の送信元・宛先は拠点＋IPでサーバー和名+#号機表示", False, False
+    Else
+        YkWriteRow ws, r, Array("D6から下へ何行でもコピペ可（D=拠点/E=拠点番号/F=サーバー和名/G=IP/H=号機）", "空行が混ざっても全部読み込む（上限20000件）。出力の送信元・宛先は拠点＋IPでサーバー和名+#号機表示")
+    End If
+    r = r + 7
     YkWriteRC ws, r, 1, "【ゾーン略称マスター】", True, True: r = r + 1
     YkWriteRow ws, r, Array("ゾーン", "略称"): r = r + 1
     YkWriteRow ws, r, Array("ZONE-A", "A"): r = r + 1
@@ -341,24 +372,80 @@ Sub YkSetupNamingSheet(ws As Worksheet)
     YkWriteRow ws, r, Array("サービスオブジェクト", "{種類}_{プロトコル}_{ポート}"): r = r + 1
     YkWriteRow ws, r, Array("サービスグループ", "{種類}_{プロトコル}_{ポート}"): r = r + 1
     YkWriteRow ws, r, Array("ポリシー", "{種類}_{拠点番号}_{送信元ゾーン略称}_{宛先ゾーン略称}_{ホスト名}_{連番}")
-    ' 拠点マスター（D・E列）。下に他の欄が無いので、何行貼っても潰れない
-    YkWriteRC ws, 4, 4, "【拠点マスター】", True, True
-    YkWriteRowAt ws, 5, 4, Array("拠点", "拠点番号")
-    If Not legacySite Then
-        YkWriteRowAt ws, 6, 4, Array("00拠点", "50")
-        YkWriteRowAt ws, 7, 4, Array("01拠点", "51")
-        YkWriteRowAt ws, 8, 4, Array("02拠点", "52")
-        YkWriteRowAt ws, 9, 4, Array("03拠点", "53")
-        YkWriteRowAt ws, 10, 4, Array("04拠点", "54")
-        YkWriteRC ws, 11, 4, "↓この下へ何行でもコピペ可", True, False
+    ' 拠点・サーバー和名マスター（D〜H列）。下に他の欄が無いので、何行貼っても潰れない
+    If YkCellText(ws.Cells(4, 4)) = "【拠点マスター】" Then
+        YkWriteRC ws, 4, 4, "【拠点・サーバー和名マスター】", False, True
+    Else
+        YkWriteRC ws, 4, 4, "【拠点・サーバー和名マスター】", True, True
+    End If
+    YkWriteRC ws, 5, 4, "拠点", True, True
+    YkWriteRC ws, 5, 5, "拠点番号", True, True
+    YkWriteRC ws, 5, 6, "サーバー和名", True, True
+    YkWriteRC ws, 5, 7, "IP", True, True
+    YkWriteRC ws, 5, 8, "号機", True, True
+    ' ダミーを書いてよいのは、D〜H列が空の新規シートか、旧ダミー（D・E列だけ）の時だけ。
+    ' 実値が入っているブックにはダミーのサーバー行を混ぜない。
+    hasServer = False: dataBlank = True: hasExtraSite = False
+    On Error Resume Next
+    scanData = ws.Range("D6:H20000").Value
+    If Err.Number = 0 And IsArray(scanData) Then
+        For scanRow = 1 To UBound(scanData, 1)
+            If YkVarText(scanData(scanRow, 3)) <> "" Or YkVarText(scanData(scanRow, 4)) <> "" Or YkVarText(scanData(scanRow, 5)) <> "" Then hasServer = True
+            If YkVarText(scanData(scanRow, 1)) <> "" Or YkVarText(scanData(scanRow, 2)) <> "" Or _
+               YkVarText(scanData(scanRow, 3)) <> "" Or YkVarText(scanData(scanRow, 4)) <> "" Or _
+               YkVarText(scanData(scanRow, 5)) <> "" Then dataBlank = False
+            If scanRow = 6 Then
+                If YkVarText(scanData(scanRow, 2)) <> "" Then hasExtraSite = True
+                If YkVarText(scanData(scanRow, 1)) <> "" And YkVarText(scanData(scanRow, 1)) <> "↓この下へ何行でもコピペ可" Then hasExtraSite = True
+            ElseIf scanRow >= 7 Then
+                If YkVarText(scanData(scanRow, 1)) <> "" Or YkVarText(scanData(scanRow, 2)) <> "" Then hasExtraSite = True
+            End If
+            If hasServer And Not dataBlank Then Exit For
+        Next scanRow
+    Else
+        Err.Clear
+        dataBlank = False
+    End If
+    On Error GoTo 0
+    oldDummySite = (Not hasServer) And (Not hasExtraSite) And _
+        YkCellText(ws.Cells(6, 4)) = "00拠点" And YkCellText(ws.Cells(6, 5)) = "50" And _
+        YkCellText(ws.Cells(7, 4)) = "01拠点" And YkCellText(ws.Cells(7, 5)) = "51" And _
+        YkCellText(ws.Cells(8, 4)) = "02拠点" And YkCellText(ws.Cells(8, 5)) = "52" And _
+        YkCellText(ws.Cells(9, 4)) = "03拠点" And YkCellText(ws.Cells(9, 5)) = "53" And _
+        YkCellText(ws.Cells(10, 4)) = "04拠点" And YkCellText(ws.Cells(10, 5)) = "54"
+    If (dataBlank Or oldDummySite) And Not legacySite Then
+        ' 1行=1サーバー。同じ拠点は行ごとに繰り返す（拠点番号の判定は従来どおり）
+        YkWriteRowAtForce ws, 6, 4, Array("00拠点", "50", "なになにWebサーバ", "192.0.2.11", "#1")
+        YkWriteRowAtForce ws, 7, 4, Array("00拠点", "50", "なになにDBサーバ", "192.0.2.12", "#2")
+        YkWriteRowAtForce ws, 8, 4, Array("00拠点", "50", "なになにWebサーバ", "192.0.2.13", "#3")
+        YkWriteRowAtForce ws, 9, 4, Array("01拠点", "51", "なになにWebサーバ", "192.0.2.21", "#1")
+        YkWriteRowAtForce ws, 10, 4, Array("01拠点", "51", "なになにDBサーバ", "192.0.2.22", "#2")
+        YkWriteRowAtForce ws, 11, 4, Array("02拠点", "52", "なになにWebサーバ", "192.0.2.31", "#1")
+        YkWriteRowAtForce ws, 12, 4, Array("02拠点", "52", "なになにDBサーバ", "192.0.2.32", "#2")
+        YkWriteRowAtForce ws, 13, 4, Array("00拠点", "50", "なになにWebサーバ", "198.51.100.11", "#1")
+        YkWriteRowAtForce ws, 14, 4, Array("00拠点", "50", "なになにDBサーバ", "198.51.100.12", "#2")
+        YkWriteRowAtForce ws, 15, 4, Array("03拠点", "53", "なになにWebサーバ", "198.51.100.41", "#1")
+        YkWriteRowAtForce ws, 16, 4, Array("03拠点", "53", "なになにDBサーバ", "198.51.100.42", "#2")
+        YkWriteRowAtForce ws, 17, 4, Array("00拠点", "50", "なになにWebサーバ", "203.0.113.11", "#1")
+        YkWriteRowAtForce ws, 18, 4, Array("00拠点", "50", "なになにDBサーバ", "203.0.113.12", "#2")
+        YkWriteRowAtForce ws, 19, 4, Array("02拠点", "52", "なになにWebサーバ", "203.0.113.31", "#1")
+        YkWriteRowAtForce ws, 20, 4, Array("02拠点", "52", "なになにAPサーバ", "203.0.113.34", "#4")
+        YkWriteRowAtForce ws, 21, 4, Array("00拠点", "50", "なになにWebサーバ", "10.99.0.11", "#1")
+        YkWriteRowAtForce ws, 22, 4, Array("00拠点", "50", "なになにDBサーバ", "10.99.0.12", "#2")
+        YkWriteRowAtForce ws, 23, 4, Array("04拠点", "54", "なになにWebサーバ", "10.99.0.51", "#1")
+        YkWriteRowAtForce ws, 24, 4, Array("04拠点", "54", "なになにDBサーバ", "10.99.0.52", "#2")
+        YkWriteRC ws, 25, 4, "↓この下へ何行でもコピペ可", True, False
     End If
     YkSetWidth ws, "A", 28
     YkSetWidth ws, "B", 72
     YkSetWidth ws, "C", 4
     YkSetWidth ws, "D", 28
     YkSetWidth ws, "E", 16
+    YkSetWidth ws, "F", 28
+    YkSetWidth ws, "G", 18
+    YkSetWidth ws, "H", 10
     On Error Resume Next
-    ws.Columns("D:E").NumberFormat = "@"
+    ws.Columns("D:H").NumberFormat = "@"
     Err.Clear
     On Error GoTo 0
 End Sub
@@ -389,19 +476,63 @@ Sub YkAddSiteMaster(nm As String, cd As String)
     YkNM_SiteName(YkNM_SiteCnt) = nm: YkNM_SiteCode(YkNM_SiteCnt) = cd
 End Sub
 
+Sub YkAddServerMaster(site As String, serverName As String, ip As String, unit As String)
+    ' 同じ拠点＋IPが重複したら、後から読んだ方（下の行）が勝つよう末尾に積む
+    If serverName = "" Or ip = "" Then Exit Sub
+    If YkNM_ServerCnt >= 20000 Then Exit Sub
+    YkNM_ServerCnt = YkNM_ServerCnt + 1
+    YkNM_ServerSite(YkNM_ServerCnt) = site
+    YkNM_ServerName(YkNM_ServerCnt) = serverName
+    YkNM_ServerIP(YkNM_ServerCnt) = YkNormIP(ip)
+    YkNM_ServerUnit(YkNM_ServerCnt) = unit
+End Sub
+
+Function YkUnitText(unit As String) As String
+    ' 号機表記をそろえる（1 / 1号機 / #1 → #1。空なら空）
+    Dim t As String
+    t = YkNorm(unit)
+    If t = "" Then
+        YkUnitText = ""
+    ElseIf Left(t, 1) = "#" Then
+        YkUnitText = t
+    ElseIf IsNumeric(t) Then
+        YkUnitText = "#" & Format(Val(t), "0")
+    ElseIf Right(t, 2) = "号機" And Len(t) > 2 And IsNumeric(Left(t, Len(t) - 2)) Then
+        YkUnitText = "#" & Format(Val(Left(t, Len(t) - 2)), "0")
+    Else
+        YkUnitText = t
+    End If
+End Function
+
+Function YkServerDisplay(site As String, ip As String, fallback As String) As String
+    ' 拠点＋IPでサーバー和名マスターを引く。あれば「和名+#号機」、無ければ従来表示。
+    ' マスター側の拠点が空の行は、IPだけで照合する。
+    Dim i As Long
+    For i = YkNM_ServerCnt To 1 Step -1
+        If YkSame(YkNM_ServerIP(i), YkNormIP(ip)) And _
+           (YkNM_ServerSite(i) = "" Or YkSame(YkNM_ServerSite(i), site)) Then
+            YkServerDisplay = YkNM_ServerName(i) & YkUnitText(YkNM_ServerUnit(i))
+            Exit Function
+        End If
+    Next i
+    YkServerDisplay = fallback
+End Function
+
 Sub YkLoadNaming(ws As Worksheet)
     ' 命名マスターを全部読み込む。行数は固定しない。
     ' ・A・B列: 種類／ゾーン略称／既定ゾーン／命名テンプレート（旧版の拠点マスターも読む）
-    ' ・D・E列: 拠点マスター。D6から下へ何行コピペされていても、空行を飛ばして
-    '   最後まで全部読み込む（上限20000件）。同じ拠点はD・E列の値が優先される。
+    ' ・D〜H列: 拠点・サーバー和名マスター。D6から下へ何行コピペされていても、
+    '   空行を飛ばして最後まで全部読み込む（上限20000件）。
+    '   同じ拠点はD〜H列の値が優先され、同じ拠点＋IPのサーバーは下の行が優先される。
     Dim data As Variant, r As Long, maxRow As Long
     Dim marker As String, kind As String, v1 As String, v2 As String
-    Dim inSite As Boolean
-    YkNM_TypeCnt = 0: YkNM_SiteCnt = 0: YkNM_ZoneCnt = 0: YkNM_TmplCnt = 0
+    Dim inSite As Boolean, lastSite As String
+    Dim siteName As String, siteCode As String, serverName As String, serverIP As String, serverUnit As String
+    YkNM_TypeCnt = 0: YkNM_SiteCnt = 0: YkNM_ServerCnt = 0: YkNM_ZoneCnt = 0: YkNM_TmplCnt = 0
     YkNM_SrcZone = "ZONE-A": YkNM_DstZone = "ZONE-B"
     maxRow = 20000
     On Error Resume Next
-    data = ws.Range("A1:E" & maxRow).Value
+    data = ws.Range("A1:H" & maxRow).Value
     If Err.Number <> 0 Or Not IsArray(data) Then
         Err.Clear
         On Error GoTo 0
@@ -454,16 +585,28 @@ Sub YkLoadNaming(ws As Worksheet)
         End If
     Next r
 
-    ' 2回目: D・E列の拠点マスター（こちらが優先。何行あっても全部読む）
-    inSite = False
+    ' 2回目: D〜H列の拠点・サーバー和名マスター（こちらが優先。何行あっても全部読む）
+    inSite = False: lastSite = ""
     For r = 1 To maxRow
         marker = YkVarText(data(r, 4))
         If Left(marker, 1) = "【" Then
-            inSite = (InStr(marker, "拠点マスター") > 0)
-        ElseIf inSite And marker <> "" Then
-            v2 = YkVarText(data(r, 5))
-            If v2 <> "" And Not YkIsMasterHeader(marker, v2) Then
-                YkAddSiteMaster marker, v2
+            inSite = (InStr(marker, "拠点") > 0 Or InStr(marker, "サーバー和名") > 0)
+            lastSite = ""
+        ElseIf inSite Then
+            siteName = marker
+            siteCode = YkVarText(data(r, 5))
+            serverName = YkVarText(data(r, 6))
+            serverIP = YkNormIP(YkVarText(data(r, 7)))
+            serverUnit = YkVarText(data(r, 8))
+            If siteName <> "" And Left(siteName, 1) <> "↓" Then lastSite = siteName
+            If siteName = "" Then siteName = lastSite
+            If marker <> "" And Left(marker, 1) <> "↓" And siteCode <> "" And _
+               Not YkIsMasterHeader(marker, siteCode) Then
+                YkAddSiteMaster marker, siteCode
+            End If
+            If serverName <> "" And serverIP <> "" And _
+               Not (serverName = "サーバー和名" And serverIP = "IP") Then
+                YkAddServerMaster siteName, serverName, serverIP, serverUnit
             End If
         End If
     Next r
@@ -762,6 +905,7 @@ Function YkMake(showMsg As Boolean) As Boolean
     Dim aggSrc(1 To 2000) As String, aggSrcIP(1 To 2000) As String
     Dim aggDst(1 To 2000) As String, aggDstIP(1 To 2000) As String, aggSvc(1 To 2000) As String
     Dim aggSrcOut(1 To 2000) As String, aggDstOut(1 To 2000) As String
+    Dim aggSrcDisp(1 To 2000) As String, aggDstDisp(1 To 2000) As String
     Dim aggSrcReg(1 To 2000) As Boolean, aggDstReg(1 To 2000) As Boolean
     Dim aggCnt As Long, found As Long, i As Long
     ' 判定結果
@@ -795,7 +939,7 @@ Function YkMake(showMsg As Boolean) As Boolean
         YkSetupNamingSheet wsName
         YkLoadNaming wsName
     Else
-        YkNM_TypeCnt = 0: YkNM_SiteCnt = 0: YkNM_ZoneCnt = 0: YkNM_TmplCnt = 0
+        YkNM_TypeCnt = 0: YkNM_SiteCnt = 0: YkNM_ServerCnt = 0: YkNM_ZoneCnt = 0: YkNM_TmplCnt = 0
         YkNM_SrcZone = "ZONE-A": YkNM_DstZone = "ZONE-B"
     End If
 
@@ -859,6 +1003,8 @@ Function YkMake(showMsg As Boolean) As Boolean
                     aggSrc(aggCnt) = srcName: aggSrcIP(aggCnt) = srcIP: aggSrcReg(aggCnt) = srcReg
                     aggDst(aggCnt) = dstName: aggDstIP(aggCnt) = dstIP: aggDstReg(aggCnt) = dstReg
                     aggSrcOut(aggCnt) = srcOut: aggDstOut(aggCnt) = dstOut
+                    aggSrcDisp(aggCnt) = YkServerDisplay(site, srcIP, srcOut)
+                    aggDstDisp(aggCnt) = YkServerDisplay(site, dstIP, dstOut)
                     aggSvc(aggCnt) = svcKey
                 End If
             ElseIf YkListHas(aggSvc(found), svcKey) Then
@@ -1009,8 +1155,8 @@ Function YkMake(showMsg As Boolean) As Boolean
         ok = YkWriteRC(wsOut, outRow, 2, aggSite(i), False, False) And ok
         ok = YkWriteRC(wsOut, outRow, 3, aggDevice(i), False, False) And ok
         ok = YkWriteRC(wsOut, outRow, 4, polName(i), False, False) And ok
-        ok = YkWriteRC(wsOut, outRow, 5, aggSrcOut(i), False, False) And ok
-        ok = YkWriteRC(wsOut, outRow, 6, aggDstOut(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 5, aggSrcDisp(i), False, False) And ok
+        ok = YkWriteRC(wsOut, outRow, 6, aggDstDisp(i), False, False) And ok
         ok = YkWriteRC(wsOut, outRow, 7, Replace(aggSvc(i), ",", ", "), False, False) And ok
         ok = YkWriteRC(wsOut, outRow, 8, polKubun(i), False, False) And ok
         ok = YkWriteRC(wsOut, outRow, 9, polJudge(i), False, False) And ok

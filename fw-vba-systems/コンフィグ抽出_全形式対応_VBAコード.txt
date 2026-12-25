@@ -1,4 +1,4 @@
-' コンフィグ抽出 VBA【全形式対応: set形式／XML形式／show形式（階層形式）】（2026-12-25・ダミー値入り）
+' コンフィグ抽出 VBA【全形式対応: set形式／XML形式／show形式（階層形式）】（2026-12-25・ダミー値入り／行継続エラー修正版）
 ' Palo Altoコンフィグから次の4種類を抜き出し、種類ごとに分けて一覧化する。
 '   アドレスオブジェクト / サービスオブジェクト / アドレスグループ / サービスグループ
 ' 実コンフィグではIPアドレスがマスキングされている前提で、名前の一覧が主目的。
@@ -1181,78 +1181,79 @@ Sub SetupConfigExtract()
     Err.Clear
     On Error GoTo ErrH
 
-    dummy = Array( _
-        "# 【ダミー1 set形式】", _
-        "set deviceconfig system hostname dummy-fw01", _
-        "set address A_50_WEB01_V4 ip-netmask 192.0.2.11/32", _
-        "set address A_50_WEB01_V4 description ""dummy web server""", _
-        "set address A_50_WEB01_V4 tag [ dummy ]", _
-        "set address A_50_DB01_V4 ip-netmask 192.0.2.12/32", _
-        "set address A_50_NET_V4 ip-netmask 192.0.2.0/24", _
-        "set address A_50_RANGE_V4 ip-range 192.0.2.20-192.0.2.30", _
-        "set address A_50_MASKED_V4 ip-netmask ***.***.***.***/32", _
-        "set address A_50_NAMEONLY_V4 ip-netmask", _
-        "set vsys vsys1 address A_50_AP01_V4 ip-netmask 192.0.2.13/32", _
-        "set shared address SHARED_DNS_V4 ip-netmask 192.0.2.53/32", _
-        "set address FQDN_DUMMY fqdn dummy.example.invalid", _
-        "set address-group AG_DUMMY_WEB static [ A_50_WEB01_V4 A_50_AP01_V4 ]", _
-        "set address-group AG_DUMMY_DYNAMIC dynamic filter ""dummy-tag""", _
-        "set service S_TCP_443 protocol tcp port 443", _
-        "set service S_TCP_80 protocol tcp port 80", _
-        "set service S_UDP_53 protocol udp port 53", _
-        "set service-group SG_DUMMY_WEB members [ S_TCP_443 S_TCP_80 ]", _
-        "set rulebase security rules P_DUMMY from ZONE-A to ZONE-B source A_50_WEB01_V4 destination A_50_DB01_V4 service S_TCP_443 action allow", _
-        "set address A_50_WEB01_V4 ip-netmask 192.0.2.11/32", _
-        "# 【ダミー2 XML形式】", _
-        "<config><shared>", _
-        "  <address>", _
-        "    <entry name=""XML_WEB01_V4""><ip-netmask>192.0.2.21/32</ip-netmask><description>dummy</description></entry>", _
-        "    <entry name=""XML_MASKED_V4""><ip-netmask>***.***.***.***/32</ip-netmask></entry>", _
-        "    <entry name=""A_50_WEB01_V4""><ip-netmask>192.0.2.11/32</ip-netmask></entry>", _
-        "  </address>", _
-        "  <address-group>", _
-        "    <entry name=""AG_XML_WEB""><static><member>XML_WEB01_V4</member><member>A_50_WEB01_V4</member></static></entry>", _
-        "  </address-group>", _
-        "  <service>", _
-        "    <entry name=""S_XML_TCP_8443""><protocol><tcp><port>8443</port></tcp></protocol></entry>", _
-        "    <entry name=""S_XML_UDP_123""><protocol><udp><port>123</port></udp></protocol></entry>", _
-        "  </service>", _
-        "  <service-group>", _
-        "    <entry name=""SG_XML""><members><member>S_XML_TCP_8443</member><member>S_XML_UDP_123</member></members></entry>", _
-        "  </service-group>", _
-        "</shared></config>", _
-        "# 【ダミー3 show形式（階層形式）】", _
-        "vsys {", _
-        "  vsys1 {", _
-        "    address {", _
-        "      SHOW_WEB01_V4 {", _
-        "        ip-netmask 192.0.2.31/32;", _
-        "      }", _
-        "      SHOW_MASKED_V4 {", _
-        "        ip-netmask ***.***.***.***/32;", _
-        "      }", _
-        "    }", _
-        "    address-group {", _
-        "      AG_SHOW_WEB {", _
-        "        static [ SHOW_WEB01_V4 A_50_WEB01_V4 ];", _
-        "      }", _
-        "    }", _
-        "    service {", _
-        "      S_SHOW_TCP_8080 {", _
-        "        protocol {", _
-        "          tcp {", _
-        "            port 8080;", _
-        "          }", _
-        "        }", _
-        "      }", _
-        "    }", _
-        "    service-group {", _
-        "      SG_SHOW {", _
-        "        members [ S_SHOW_TCP_8080 S_TCP_443 ];", _
-        "      }", _
-        "    }", _
-        "  }", _
-        "}")
+    ' ダミーは行継続を使わず1行ずつ代入する（Excel VBAは行継続25行まででエラーになるため）
+    ReDim dummy(0 To 70)
+    dummy(0) = "# 【ダミー1 set形式】"
+    dummy(1) = "set deviceconfig system hostname dummy-fw01"
+    dummy(2) = "set address A_50_WEB01_V4 ip-netmask 192.0.2.11/32"
+    dummy(3) = "set address A_50_WEB01_V4 description ""dummy web server"""
+    dummy(4) = "set address A_50_WEB01_V4 tag [ dummy ]"
+    dummy(5) = "set address A_50_DB01_V4 ip-netmask 192.0.2.12/32"
+    dummy(6) = "set address A_50_NET_V4 ip-netmask 192.0.2.0/24"
+    dummy(7) = "set address A_50_RANGE_V4 ip-range 192.0.2.20-192.0.2.30"
+    dummy(8) = "set address A_50_MASKED_V4 ip-netmask ***.***.***.***/32"
+    dummy(9) = "set address A_50_NAMEONLY_V4 ip-netmask"
+    dummy(10) = "set vsys vsys1 address A_50_AP01_V4 ip-netmask 192.0.2.13/32"
+    dummy(11) = "set shared address SHARED_DNS_V4 ip-netmask 192.0.2.53/32"
+    dummy(12) = "set address FQDN_DUMMY fqdn dummy.example.invalid"
+    dummy(13) = "set address-group AG_DUMMY_WEB static [ A_50_WEB01_V4 A_50_AP01_V4 ]"
+    dummy(14) = "set address-group AG_DUMMY_DYNAMIC dynamic filter ""dummy-tag"""
+    dummy(15) = "set service S_TCP_443 protocol tcp port 443"
+    dummy(16) = "set service S_TCP_80 protocol tcp port 80"
+    dummy(17) = "set service S_UDP_53 protocol udp port 53"
+    dummy(18) = "set service-group SG_DUMMY_WEB members [ S_TCP_443 S_TCP_80 ]"
+    dummy(19) = "set rulebase security rules P_DUMMY from ZONE-A to ZONE-B source A_50_WEB01_V4 destination A_50_DB01_V4 service S_TCP_443 action allow"
+    dummy(20) = "set address A_50_WEB01_V4 ip-netmask 192.0.2.11/32"
+    dummy(21) = "# 【ダミー2 XML形式】"
+    dummy(22) = "<config><shared>"
+    dummy(23) = "  <address>"
+    dummy(24) = "    <entry name=""XML_WEB01_V4""><ip-netmask>192.0.2.21/32</ip-netmask><description>dummy</description></entry>"
+    dummy(25) = "    <entry name=""XML_MASKED_V4""><ip-netmask>***.***.***.***/32</ip-netmask></entry>"
+    dummy(26) = "    <entry name=""A_50_WEB01_V4""><ip-netmask>192.0.2.11/32</ip-netmask></entry>"
+    dummy(27) = "  </address>"
+    dummy(28) = "  <address-group>"
+    dummy(29) = "    <entry name=""AG_XML_WEB""><static><member>XML_WEB01_V4</member><member>A_50_WEB01_V4</member></static></entry>"
+    dummy(30) = "  </address-group>"
+    dummy(31) = "  <service>"
+    dummy(32) = "    <entry name=""S_XML_TCP_8443""><protocol><tcp><port>8443</port></tcp></protocol></entry>"
+    dummy(33) = "    <entry name=""S_XML_UDP_123""><protocol><udp><port>123</port></udp></protocol></entry>"
+    dummy(34) = "  </service>"
+    dummy(35) = "  <service-group>"
+    dummy(36) = "    <entry name=""SG_XML""><members><member>S_XML_TCP_8443</member><member>S_XML_UDP_123</member></members></entry>"
+    dummy(37) = "  </service-group>"
+    dummy(38) = "</shared></config>"
+    dummy(39) = "# 【ダミー3 show形式（階層形式）】"
+    dummy(40) = "vsys {"
+    dummy(41) = "  vsys1 {"
+    dummy(42) = "    address {"
+    dummy(43) = "      SHOW_WEB01_V4 {"
+    dummy(44) = "        ip-netmask 192.0.2.31/32;"
+    dummy(45) = "      }"
+    dummy(46) = "      SHOW_MASKED_V4 {"
+    dummy(47) = "        ip-netmask ***.***.***.***/32;"
+    dummy(48) = "      }"
+    dummy(49) = "    }"
+    dummy(50) = "    address-group {"
+    dummy(51) = "      AG_SHOW_WEB {"
+    dummy(52) = "        static [ SHOW_WEB01_V4 A_50_WEB01_V4 ];"
+    dummy(53) = "      }"
+    dummy(54) = "    }"
+    dummy(55) = "    service {"
+    dummy(56) = "      S_SHOW_TCP_8080 {"
+    dummy(57) = "        protocol {"
+    dummy(58) = "          tcp {"
+    dummy(59) = "            port 8080;"
+    dummy(60) = "          }"
+    dummy(61) = "        }"
+    dummy(62) = "      }"
+    dummy(63) = "    }"
+    dummy(64) = "    service-group {"
+    dummy(65) = "      SG_SHOW {"
+    dummy(66) = "        members [ S_SHOW_TCP_8080 S_TCP_443 ];"
+    dummy(67) = "      }"
+    dummy(68) = "    }"
+    dummy(69) = "  }"
+    dummy(70) = "}"
     If Not hasConfig Then
         For i = LBound(dummy) To UBound(dummy)
             CfWriteRC wsIn, 5 + (i - LBound(dummy)), 1, CStr(dummy(i)), True, False
