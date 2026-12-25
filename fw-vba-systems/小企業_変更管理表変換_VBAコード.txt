@@ -1,9 +1,11 @@
-' 小企業 変更管理表変換 VBA（2026-12-25・入力14列版／目的・備考は同じ列／エラー9・集約キー・セル書式修正版）
-' 小企業の要件表をコピペすると、変更管理表の形（対象拠点＋10列＝11列）に変換する。
+' 小企業 変更管理表変換 VBA（2026-12-26・入力15列版／区分列対応／書式クリア追加）
+' 小企業の要件表をコピペすると、変更管理表の形（対象拠点＋11列＝12列）に変換する。
 '
-' 入力（「入力」シート、14列）:
+' 入力（「入力」シート、15列）:
 '   送信元: 所属／機器名／IPv4／IPv6／NW名
 '   送信先: 所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的・備考
+'   区分（新規／削除など）: 15列目。見出し名「区分」で位置を特定するので列位置が違ってもよい。
+'   ※区分列が無い旧14列入力でも従来通り変換する（出力の区分は空欄）。
 '   ※小企業では目的と備考は同じなので入力は1列。出力では目的と備考の両方に同じ値を入れる。
 '   ※旧15列（目的と備考が別列）で貼られても、見出し名で判定して止まらずに変換する。
 '   ※貼り付けは「値のみ貼り付け」（Ctrl+Shift+V→値）。書式ごと貼ると
@@ -12,11 +14,13 @@
 '   A列=対象拠点、B列=種別（CL・OP等）、C列=所属（ほにゃらら部分）。4行目から下へ追加OK。
 '   入力の所属「CLほにゃらら」は種別を除いた部分で照合する（種別が違っても同じ対象拠点）。
 '   未登録でもエラーにせず、対象拠点だけ空欄にして入力値をそのまま出力する。
-' 出力（「出力」シート、11列・2段見出し）:
+' 出力（「出力」シート、12列・2段見出し）:
 '   対象拠点／送信元カテゴリ（所属・機器名）／送信先（所属・機器名）／
-'   通信種別（ネットワーク名空欄／ポート番号／TCP・UDP／目的／備考／関連ポリシー空欄）
-' 集約: 送信元機器名＋送信先機器名＋プロトコル＋ポート番号＋TCP/UDPが一致したら
-'   1行にまとめる（対象拠点・所属は集約条件に入れない。対象拠点違い・未登録でも束ねる）。
+'   通信種別（ネットワーク名空欄／ポート番号／TCP・UDP／目的／備考／関連ポリシー空欄）／区分
+'   ※区分は入力の値をそのまま出す（新規／削除など。区分列が無ければ空欄）。
+' 集約: 区分＋送信元機器名＋送信先機器名＋プロトコル＋ポート番号＋TCP/UDPが一致したら
+'   1行にまとめる（新規と削除は同じ通信でも別行になる）。
+'   ※対象拠点・所属は集約条件に入れない（対象拠点違い・未登録でも束ねる）。
 '   所属は全部改行区切りで同じセルに書く。機器名は消さない。
 '   集約行の対象拠点は、束ねた行の中で最初に見つかった登録済み対象拠点（全て未登録なら空欄）。
 '   プロトコル／ポート／TCP・UDP／機器名は全角半角・大小文字・空白・「TCP/443」等の
@@ -39,7 +43,10 @@
 ' 5. 「入力」シート6行目から下に要件表をコピペする（見出し行ごと貼っても読み飛ばす）
 ' 6. 「変更管理表を作成」ボタンを押す（押すたび出力シートを上書き）
 ' ※Setup再実行OK。既存の入力値・マスターは消さない。ダミーは空の時だけ入る。
-' ※マクロ名: SetupShokigyo=準備、MakeChangeTable=変更管理表を作成（ボタン）
+' ※マクロ名: SetupShokigyo=準備、MakeChangeTable=変更管理表を作成（ボタン）、
+'   ClearInputFormats=入力の書式をクリア（ボタン。値と見出しは消えない）
+' ※書式クリア: 貼り付けで溜まった書式が「セル書式が多すぎる」エラーの原因になるため、
+'   変換実行時に入力データ範囲の書式を自動で消す。貼る前にもボタンで消せる。
 ' ※実Excel未検証（LibreOfficeで実行テスト済み）。
 ' ※エラー9修正: Excelでは &HFFFF がIntegerの-1になり、U+8000以上の漢字（象・通・装等）で
 '   AscWが負→ハッシュが負→配列の添字エラー9になっていた。And 65535 に直し、全添字に範囲ガード追加。
@@ -615,7 +622,7 @@ Sub SkUnmergeRange(ws As Worksheet, r1 As Long, c1 As Long, r2 As Long, c2 As Lo
 End Sub
 
 Sub SkWriteInputHeaders(ws As Worksheet)
-    Dim heads(1 To 14) As String, i As Long
+    Dim heads(1 To 15) As String, i As Long
     On Error Resume Next
     heads(1) = "所属"
     heads(2) = "機器名"
@@ -631,18 +638,21 @@ Sub SkWriteInputHeaders(ws As Worksheet)
     heads(12) = "ポート番号"
     heads(13) = "TCP・UDP"
     heads(14) = "目的・備考"
-    SkUnmergeRange ws, 4, 1, 5, 15
-    SkWriteCell ws, 4, 15, "", False, False
-    SkWriteCell ws, 5, 15, "", False, False
+    heads(15) = "区分"
+    SkUnmergeRange ws, 4, 1, 5, 16
+    SkWriteCell ws, 4, 16, "", False, False
+    SkWriteCell ws, 5, 16, "", False, False
     SkMergeRange ws, 4, 1, 4, 5
     SkMergeRange ws, 4, 6, 4, 14
+    SkMergeRange ws, 4, 15, 5, 15
     SkWriteCell ws, 4, 1, "送信元", False, True
     SkWriteCell ws, 4, 6, "送信先", False, True
+    SkWriteCell ws, 4, 15, "区分", False, True
     For i = 1 To 14
         SkWriteCell ws, 5, i, heads(i), False, True
     Next i
-    SkStyleRange ws, 4, 1, 4, 14, RGB(84, 130, 53), RGB(255, 255, 255)
-    SkStyleRange ws, 5, 1, 5, 14, RGB(217, 226, 208), RGB(0, 0, 0)
+    SkStyleRange ws, 4, 1, 4, 15, RGB(84, 130, 53), RGB(255, 255, 255)
+    SkStyleRange ws, 5, 1, 5, 15, RGB(217, 226, 208), RGB(0, 0, 0)
     Err.Clear
 End Sub
 
@@ -668,20 +678,22 @@ Sub SkWriteOutputHeaders(ws As Worksheet)
     heads(8) = "目的"
     heads(9) = "備考"
     heads(10) = "関連ポリシー"
-    SkUnmergeRange ws, 3, 1, 4, 11
+    SkUnmergeRange ws, 3, 1, 4, 12
     SkMergeRange ws, 3, 1, 4, 1
     SkMergeRange ws, 3, 2, 3, 3
     SkMergeRange ws, 3, 4, 3, 5
     SkMergeRange ws, 3, 6, 3, 11
+    SkMergeRange ws, 3, 12, 4, 12
     SkWriteCell ws, 3, 1, "対象拠点", False, True
     SkWriteCell ws, 3, 2, "送信元カテゴリ", False, True
     SkWriteCell ws, 3, 4, "送信先", False, True
     SkWriteCell ws, 3, 6, "通信種別", False, True
+    SkWriteCell ws, 3, 12, "区分", False, True
     For i = 1 To 10
         SkWriteCell ws, 4, i + 1, heads(i), False, True
     Next i
-    SkStyleRange ws, 3, 1, 3, 11, RGB(84, 130, 53), RGB(255, 255, 255)
-    SkStyleRange ws, 4, 1, 4, 11, RGB(217, 226, 208), RGB(0, 0, 0)
+    SkStyleRange ws, 3, 1, 3, 12, RGB(84, 130, 53), RGB(255, 255, 255)
+    SkStyleRange ws, 4, 1, 4, 12, RGB(217, 226, 208), RGB(0, 0, 0)
     Err.Clear
 End Sub
 
@@ -689,7 +701,7 @@ Sub SkSetWidths(ws As Worksheet, kind As String)
     Dim w(1 To 15) As Double, i As Long, n As Long
     On Error Resume Next
     If kind = "input" Then
-        n = 14
+        n = 15
         w(1) = 16
         w(2) = 24
         w(3) = 16
@@ -704,13 +716,14 @@ Sub SkSetWidths(ws As Worksheet, kind As String)
         w(12) = 12
         w(13) = 10
         w(14) = 30
+        w(15) = 10
     ElseIf kind = "master" Then
         n = 3
         w(1) = 24
         w(2) = 12
         w(3) = 24
     Else
-        n = 11
+        n = 12
         w(1) = 16
         w(2) = 16
         w(3) = 24
@@ -722,6 +735,7 @@ Sub SkSetWidths(ws As Worksheet, kind As String)
         w(9) = 20
         w(10) = 20
         w(11) = 18
+        w(12) = 10
     End If
     For i = 1 To n
         SkSetWidth ws, i, w(i)
@@ -955,6 +969,7 @@ Function SkConvert(showMsg As Boolean) As Boolean
     Dim lastRow As Long, r As Long, c As Long, i As Long
     Dim colSrcAff As Long, colSrcDev As Long, colDstAff As Long, colDstDev As Long
     Dim colProto As Long, colPort As Long, colTcp As Long, colPurpose As Long, colRemark As Long
+    Dim colKubun As Long, kubunCol As Long, kubun As String
     Dim headRow As Long, dataStart As Long, maxCol As Long, txt As String
     Dim affCols(1 To 4) As Long, devCols(1 To 4) As Long, affCnt As Long, devCnt As Long
     Dim pCol As Long, portCol As Long, tcpCol As Long, purCol As Long, remCol As Long
@@ -996,6 +1011,7 @@ Function SkConvert(showMsg As Boolean) As Boolean
     colTcp = 13
     colPurpose = 14
     colRemark = 14
+    colKubun = 0
     headRow = 0
     If SkReadBlock(wsIn, 1, 1, 20, 30, block) Then
         For r = 1 To 20
@@ -1006,6 +1022,7 @@ Function SkConvert(showMsg As Boolean) As Boolean
             tcpCol = 0
             purCol = 0
             remCol = 0
+            kubunCol = 0
             For c = 1 To 30
                 txt = SkNorm(SkBlockText(block, r, c))
                 txt = Replace(txt, "・", "")
@@ -1029,6 +1046,8 @@ Function SkConvert(showMsg As Boolean) As Boolean
                     purCol = c
                 ElseIf txt = "備考" And remCol = 0 Then
                     remCol = c
+                ElseIf (txt = "区分" Or txt = "変更区分") And kubunCol = 0 Then
+                    kubunCol = c
                 End If
             Next c
             If affCnt >= 2 And devCnt >= 2 And portCol > 0 Then
@@ -1041,6 +1060,20 @@ Function SkConvert(showMsg As Boolean) As Boolean
                 If tcpCol > 0 Then colTcp = tcpCol
                 If purCol > 0 Then colPurpose = purCol
                 If remCol > 0 Then colRemark = remCol
+                colKubun = kubunCol
+                If colKubun = 0 Then
+                    ' 区分見出しが上下に結合されている場合（見出し行の1行上・下も探す）
+                    For i = r - 1 To r + 1
+                        If i >= 1 And i <= 20 And colKubun = 0 Then
+                            For c = 1 To 30
+                                txt = SkNorm(SkBlockText(block, i, c))
+                                If (txt = "区分" Or txt = "変更区分") And colKubun = 0 Then
+                                    colKubun = c
+                                End If
+                            Next c
+                        End If
+                    Next i
+                End If
                 headRow = r
                 Exit For
             End If
@@ -1055,17 +1088,20 @@ Function SkConvert(showMsg As Boolean) As Boolean
         dataStart = 1
     End If
     maxCol = colRemark
+    If colKubun > maxCol Then maxCol = colKubun
     If colPort > maxCol Then maxCol = colPort
     If colDstDev > maxCol Then maxCol = colDstDev
-    If maxCol < 14 Then maxCol = 14
+    If maxCol < 15 Then maxCol = 15
     If maxCol > 30 Then maxCol = 30
 
     SkStep = "入力読み取り"
     lastRow = SkLastRow(wsIn, maxCol, 300000)
+    ' 貼り付けで溜まった書式を消す（値は消えない。「セル書式が多すぎる」対策）
+    SkClearFormatsRange wsIn, dataStart, 1, lastRow, maxCol
     capRows = lastRow + 16
     If capRows < 256 Then capRows = 256
     SkStep = "入力読み取り（集約配列の確保）"
-    ReDim outData(1 To capRows, 1 To 11)
+    ReDim outData(1 To capRows, 1 To 12)
     ReDim SkOKey(1 To capRows)
     ReDim SkONext(1 To capRows)
     ReDim SkOHead(0 To 16383)
@@ -1091,6 +1127,8 @@ Function SkConvert(showMsg As Boolean) As Boolean
                 tcp = SkBlockText(block, r - dataStart + 1, colTcp)
                 purpose = SkBlockText(block, r - dataStart + 1, colPurpose)
                 remark = SkBlockText(block, r - dataStart + 1, colRemark)
+                kubun = ""
+                If colKubun > 0 Then kubun = SkBlockText(block, r - dataStart + 1, colKubun)
             Else
                 srcAff = SkCellText(wsIn, r, colSrcAff)
                 srcDev = SkCellText(wsIn, r, colSrcDev)
@@ -1101,6 +1139,8 @@ Function SkConvert(showMsg As Boolean) As Boolean
                 tcp = SkCellText(wsIn, r, colTcp)
                 purpose = SkCellText(wsIn, r, colPurpose)
                 remark = SkCellText(wsIn, r, colRemark)
+                kubun = ""
+                If colKubun > 0 Then kubun = SkCellText(wsIn, r, colKubun)
             End If
             If srcAff = "0" And SkIsErrorCell(wsIn, r, colSrcAff) Then srcAff = ""
             If dstAff = "0" And SkIsErrorCell(wsIn, r, colDstAff) Then dstAff = ""
@@ -1119,9 +1159,10 @@ Function SkConvert(showMsg As Boolean) As Boolean
                 target = SkMasterLookup(srcAff)
                 If target = "" Then target = SkMasterLookup(dstAff)
                 SkStep = "集約判定（入力" & r & "行目）"
-                ' 集約キーは機器名・プロトコル・ポート・TCP/UDPの5つだけ。
+                ' 集約キーは区分・機器名・プロトコル・ポート・TCP/UDPの6つ。
+                ' 新規と削除は同じ通信でも別行になる。
                 ' 対象拠点・所属は入れない（対象拠点違い・未登録でも束ねる）。
-                key = SkNorm(srcDev) & Chr(1) & SkNorm(dstDev) & Chr(1) & _
+                key = SkNorm(kubun) & Chr(1) & SkNorm(srcDev) & Chr(1) & SkNorm(dstDev) & Chr(1) & _
                       SkProtoKey(proto) & Chr(1) & SkPortKey(port) & Chr(1) & _
                       SkTcpKey(tcp, port, proto)
                 h = SkHash(key)
@@ -1158,6 +1199,7 @@ Function SkConvert(showMsg As Boolean) As Boolean
                     outData(outCnt, 9) = purpose
                     outData(outCnt, 10) = remark
                     outData(outCnt, 11) = ""
+                    outData(outCnt, 12) = kubun
                 End If
             End If
         Next r
@@ -1184,16 +1226,16 @@ Function SkConvert(showMsg As Boolean) As Boolean
     If unregCnt > 0 Then
         summary = summary & "／対象拠点空欄（未登録） " & unregCnt & "行"
     End If
-    oldLast = SkLastRow(wsOut, 11, 300000)
-    SkUnmergeRange wsOut, 5, 1, oldLast, 11
+    oldLast = SkLastRow(wsOut, 12, 300000)
+    SkUnmergeRange wsOut, 5, 1, oldLast, 12
     On Error Resume Next
     If oldLast >= 5 Then
         ' 値だけでなく書式も消す（書式が溜まると「セル書式が多すぎる」になるため）
-        wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(oldLast, 11)).Clear
+        wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(oldLast, 12)).Clear
         Err.Clear
     End If
     On Error GoTo ErrH
-    SkWriteCell wsOut, 1, 1, "小企業 変更管理表（対象拠点＋10列。集約した所属はセル内改行。未登録は対象拠点空欄で入力値そのまま。IPは出力しない）", False, True
+    SkWriteCell wsOut, 1, 1, "小企業 変更管理表（対象拠点＋11列。区分は入力値そのまま。集約した所属はセル内改行。未登録は対象拠点空欄で入力値そのまま。IPは出力しない）", False, True
     SkWriteCell wsOut, 2, 1, summary, False, False
     SkWriteOutputHeaders wsOut
     SkSetWidths wsOut, "output"
@@ -1201,14 +1243,14 @@ Function SkConvert(showMsg As Boolean) As Boolean
     If outCnt > capRows Then outCnt = capRows
     If outCnt > 0 Then
         SkStep = "出力書き込み（データ転記）"
-        ReDim outBlock(1 To outCnt, 1 To 11)
+        ReDim outBlock(1 To outCnt, 1 To 12)
         For i = 1 To outCnt
-            For c = 1 To 11
+            For c = 1 To 12
                 outBlock(i, c) = outData(i, c)
             Next c
         Next i
         On Error Resume Next
-        Set rng = wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(4 + outCnt, 11))
+        Set rng = wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(4 + outCnt, 12))
         rng.NumberFormat = "@"
         Err.Clear
         rng.Value = outBlock
@@ -1217,7 +1259,7 @@ Function SkConvert(showMsg As Boolean) As Boolean
             Err.Clear
             On Error GoTo ErrH
             For i = 1 To outCnt
-                For c = 1 To 11
+                For c = 1 To 12
                     If Not SkWriteCell(wsOut, 4 + i, c, outData(i, c), False, False) Then
                         writeFail = writeFail + 1
                     End If
@@ -1227,13 +1269,13 @@ Function SkConvert(showMsg As Boolean) As Boolean
             On Error GoTo ErrH
         End If
         On Error Resume Next
-        wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(4 + outCnt, 11)).Borders.LineStyle = 1
+        wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(4 + outCnt, 12)).Borders.LineStyle = 1
         Err.Clear
         wsOut.Range(wsOut.Cells(5, 2), wsOut.Cells(4 + outCnt, 2)).WrapText = True
         Err.Clear
         wsOut.Range(wsOut.Cells(5, 4), wsOut.Cells(4 + outCnt, 4)).WrapText = True
         Err.Clear
-        wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(4 + outCnt, 11)).VerticalAlignment = -4108
+        wsOut.Range(wsOut.Cells(5, 1), wsOut.Cells(4 + outCnt, 12)).VerticalAlignment = -4108
         Err.Clear
         For i = 1 To outCnt
             lines = SkLineCount(outData(i, 2))
@@ -1276,6 +1318,42 @@ ErrH:
     SkConvert = False
 End Function
 
+Sub SkClearFormatsRange(ws As Worksheet, r1 As Long, c1 As Long, r2 As Long, c2 As Long)
+    ' 書式だけ消す（値は消えない）。貼り付けで溜まった書式の対策。
+    On Error Resume Next
+    If ws Is Nothing Then Exit Sub
+    If r2 < r1 Or c2 < c1 Then Exit Sub
+    If r1 < 1 Then r1 = 1
+    If c1 < 1 Then c1 = 1
+    ws.Range(ws.Cells(r1, c1), ws.Cells(r2, c2)).ClearFormats
+    Err.Clear
+End Sub
+
+Sub ClearInputFormats()
+    Dim wsIn As Worksheet, lastRow As Long
+    On Error GoTo ErrH
+    SkStep = "入力の書式クリア"
+    Set wsIn = SkFindSheet("入力")
+    If wsIn Is Nothing Then Set wsIn = SkFindSheetByKind("input")
+    If wsIn Is Nothing Then
+        SkMsg "「入力」シートが見つかりません。"
+        Exit Sub
+    End If
+    SkAppOff
+    lastRow = SkLastRow(wsIn, 15, 300000)
+    If lastRow < 6 Then lastRow = 6
+    ' 見出し（1〜5行目）の書式は残し、データ範囲（6行目から下）だけ消す
+    SkClearFormatsRange wsIn, 6, 1, lastRow, 15
+    SkAppOn
+    SkMsg "入力シートの書式をクリアしました（値は消えていません）。" & vbCrLf & _
+          "要件表を貼り付けてください。貼り付けは「値のみ貼り付け」（Ctrl+Shift+V→値）がおすすめです。"
+    Exit Sub
+ErrH:
+    SkAppOn
+    SkMsg "書式クリアでエラーになりました。" & vbCrLf & _
+          "発生箇所: " & SkStep & " / エラー" & Err.Number & ": " & Err.Description
+End Sub
+
 Sub MakeChangeTable()
     On Error GoTo ErrH
     SkStep = "変換開始"
@@ -1298,9 +1376,10 @@ Sub SkDeleteButtons(ws As Worksheet)
     Next i
     For i = ws.Shapes.Count To 1 Step -1
         Set shp = ws.Shapes(i)
-        If shp.Name = "SkMakeChangeTable" Then
+        If shp.Name = "SkMakeChangeTable" Or shp.Name = "SkClearInputFormats" Then
             shp.Delete
-        ElseIf InStr(1, CStr(shp.OnAction), "MakeChangeTable", vbBinaryCompare) > 0 Then
+        ElseIf InStr(1, CStr(shp.OnAction), "MakeChangeTable", vbBinaryCompare) > 0 Or _
+               InStr(1, CStr(shp.OnAction), "ClearInputFormats", vbBinaryCompare) > 0 Then
             shp.Delete
         End If
         Err.Clear
@@ -1329,6 +1408,17 @@ Function SkAddButton(ws As Worksheet) As Boolean
         SkNoteErr "ボタン接続", ws.Name, Err.Number, Err.Description
         Err.Clear
         Exit Function
+    End If
+    ' 書式クリアボタン（貼る前に押すと「セル書式が多すぎる」を防げる）
+    Set anchor = ws.Range("G3")
+    Set btn = ws.Buttons.Add(anchor.Left, anchor.Top, 240, 30)
+    If Err.Number = 0 And Not btn Is Nothing Then
+        btn.Name = "SkClearInputFormats"
+        Err.Clear
+        btn.Caption = "入力の書式をクリア"
+        Err.Clear
+        btn.OnAction = "ClearInputFormats"
+        Err.Clear
     End If
     SkAddButton = True
     Err.Clear
@@ -1404,40 +1494,40 @@ End Function
 Sub SkWriteDummyInput(ws As Worksheet)
     Dim dummy(0 To 29) As String, i As Long, parts As Variant, c As Long
     On Error Resume Next
-    dummy(0) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信"
-    dummy(1) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／完全重複（束ねる）"
-    dummy(2) = "CL00拠点#2" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL00拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／所属違い・同じ対象拠点（束ねる）"
-    dummy(3) = "CL01拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL01拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.32" & vbTab & "2001:db8::20" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／所属違い・同じ対象拠点（束ねる）"
-    dummy(4) = "OP03拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.41" & vbTab & "2001:db8::29" & vbTab & "NW-A" & vbTab & "OP03拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.42" & vbTab & "2001:db8::2a" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／対象拠点違いでも束ねる"
-    dummy(5) = "OP03拠点#2" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.51" & vbTab & "2001:db8::33" & vbTab & "NW-A" & vbTab & "OP03拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.52" & vbTab & "2001:db8::34" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／所属違い・同じ対象拠点（束ねる）"
-    dummy(6) = "CL06拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.71" & vbTab & "2001:db8::47" & vbTab & "NW-A" & vbTab & "CL06拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.72" & vbTab & "2001:db8::48" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／対象拠点違いでも束ねる"
-    dummy(7) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "SSH" & vbTab & "22" & vbTab & "TCP" & vbTab & "保守用SSH"
-    dummy(8) = "CL00拠点#2" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL00拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "SSH" & vbTab & "22" & vbTab & "TCP" & vbTab & "保守用SSH／所属違い（束ねる）"
-    dummy(9) = "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "CL00拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続／要確認"
-    dummy(10) = "CL00拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "CL00拠点#2" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.23" & vbTab & "2001:db8::17" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続／所属違い（束ねる）"
-    dummy(11) = "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "CL00拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "5432" & vbTab & "TCP" & vbTab & "DB接続／ポート違い（束ねない）"
-    dummy(12) = "OP03拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.42" & vbTab & "2001:db8::2a" & vbTab & "NW-B" & vbTab & "OP03拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.43" & vbTab & "2001:db8::2b" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続／対象拠点違いでも束ねる"
-    dummy(13) = "CL00拠点#1" & vbTab & "なになにWebサーバ#2" & vbTab & "192.0.2.16" & vbTab & "2001:db8::10" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.17" & vbTab & "2001:db8::11" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／号機違い（束ねない）"
-    dummy(14) = "CL00拠点#2" & vbTab & "なになにWebサーバ#2" & vbTab & "192.0.2.26" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL00拠点#2" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.27" & vbTab & "2001:db8::1b" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／所属違い（束ねる）"
-    dummy(15) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.17" & vbTab & "2001:db8::11" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／送信先機器違い（束ねない）"
-    dummy(16) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "HTTP" & vbTab & "80" & vbTab & "TCP" & vbTab & "HTTP通信／プロトコル・ポート違い（束ねない）"
-    dummy(17) = "CL01拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL01拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.32" & vbTab & "2001:db8::20" & vbTab & "NW-B" & vbTab & "HTTP" & vbTab & "80" & vbTab & "TCP" & vbTab & "HTTP通信／所属違い（束ねる）"
-    dummy(18) = "CL00拠点#2" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL00拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "UDP" & vbTab & "名前解決"
-    dummy(19) = "CL01拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL01拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.32" & vbTab & "2001:db8::20" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "UDP" & vbTab & "名前解決／所属違い（束ねる）"
-    dummy(20) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "TCP" & vbTab & "名前解決／TCP・UDP違い（束ねない）"
-    dummy(21) = "CL01拠点#1" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.34" & vbTab & "" & vbTab & "" & vbTab & "CL00拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視／IPv6なし"
-    dummy(22) = "CL00拠点#2" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.24" & vbTab & "" & vbTab & "" & vbTab & "CL00拠点#2" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.23" & vbTab & "2001:db8::17" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視／所属違い（束ねる）"
-    dummy(23) = "CL06拠点#1" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.74" & vbTab & "" & vbTab & "" & vbTab & "CL06拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.73" & vbTab & "2001:db8::49" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視／対象拠点違いでも束ねる"
-    dummy(24) = "OP09拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.101" & vbTab & "2001:db8::65" & vbTab & "NW-A" & vbTab & "OP09拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.102" & vbTab & "2001:db8::66" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／対象拠点違いでも束ねる"
-    dummy(25) = "OP09拠点#2" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.111" & vbTab & "2001:db8::6f" & vbTab & "NW-A" & vbTab & "OP09拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.112" & vbTab & "2001:db8::70" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／所属違い（束ねる）"
-    dummy(26) = "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／向きが逆（束ねない）"
-    dummy(27) = "CL00拠点#1" & vbTab & "なになにバックアップサーバ#1" & vbTab & "192.0.2.15" & vbTab & "2001:db8::f" & vbTab & "NW-D" & vbTab & "CL00拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "バックアップ" & vbTab & "873" & vbTab & "TCP" & vbTab & "バックアップ"
-    dummy(28) = "CL00拠点#2" & vbTab & "なになにバックアップサーバ#1" & vbTab & "192.0.2.25" & vbTab & "2001:db8::19" & vbTab & "NW-D" & vbTab & "CL00拠点#2" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.23" & vbTab & "2001:db8::17" & vbTab & "NW-C" & vbTab & "バックアップ" & vbTab & "873" & vbTab & "TCP" & vbTab & "バックアップ／所属違い（束ねる）"
-    dummy(29) = "OP99拠点#1" & vbTab & "なになにWebサーバ#9" & vbTab & "192.0.2.199" & vbTab & "2001:db8::199" & vbTab & "NW-A" & vbTab & "OP99拠点#1" & vbTab & "なになにAPサーバ#9" & vbTab & "192.0.2.199" & vbTab & "2001:db8::199" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／マスター未登録の例"
+    dummy(0) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信" & vbTab & "新規"
+    dummy(1) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／完全重複（束ねる）" & vbTab & "新規"
+    dummy(2) = "CL00拠点#2" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL00拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／所属違い・同じ対象拠点（束ねる）" & vbTab & "新規"
+    dummy(3) = "CL01拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL01拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.32" & vbTab & "2001:db8::20" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／所属違い・同じ対象拠点（束ねる）" & vbTab & "新規"
+    dummy(4) = "OP03拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.41" & vbTab & "2001:db8::29" & vbTab & "NW-A" & vbTab & "OP03拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.42" & vbTab & "2001:db8::2a" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／対象拠点違いでも束ねる" & vbTab & "新規"
+    dummy(5) = "OP03拠点#2" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.51" & vbTab & "2001:db8::33" & vbTab & "NW-A" & vbTab & "OP03拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.52" & vbTab & "2001:db8::34" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／所属違い・同じ対象拠点（束ねる）" & vbTab & "新規"
+    dummy(6) = "CL06拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.71" & vbTab & "2001:db8::47" & vbTab & "NW-A" & vbTab & "CL06拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.72" & vbTab & "2001:db8::48" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／対象拠点違いでも束ねる" & vbTab & "新規"
+    dummy(7) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "SSH" & vbTab & "22" & vbTab & "TCP" & vbTab & "保守用SSH" & vbTab & "新規"
+    dummy(8) = "CL00拠点#2" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL00拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "SSH" & vbTab & "22" & vbTab & "TCP" & vbTab & "保守用SSH／所属違い（束ねる）" & vbTab & "新規"
+    dummy(9) = "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "CL00拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続／要確認" & vbTab & "新規"
+    dummy(10) = "CL00拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "CL00拠点#2" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.23" & vbTab & "2001:db8::17" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続／所属違い（束ねる）" & vbTab & "新規"
+    dummy(11) = "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "CL00拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "5432" & vbTab & "TCP" & vbTab & "DB接続／ポート違い（束ねない）" & vbTab & "新規"
+    dummy(12) = "OP03拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.42" & vbTab & "2001:db8::2a" & vbTab & "NW-B" & vbTab & "OP03拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.43" & vbTab & "2001:db8::2b" & vbTab & "NW-C" & vbTab & "DB接続" & vbTab & "3306" & vbTab & "TCP" & vbTab & "DB接続／対象拠点違いでも束ねる" & vbTab & "新規"
+    dummy(13) = "CL00拠点#1" & vbTab & "なになにWebサーバ#2" & vbTab & "192.0.2.16" & vbTab & "2001:db8::10" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.17" & vbTab & "2001:db8::11" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／号機違い（束ねない）" & vbTab & "新規"
+    dummy(14) = "CL00拠点#2" & vbTab & "なになにWebサーバ#2" & vbTab & "192.0.2.26" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL00拠点#2" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.27" & vbTab & "2001:db8::1b" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／所属違い（束ねる）" & vbTab & "新規"
+    dummy(15) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#2" & vbTab & "192.0.2.17" & vbTab & "2001:db8::11" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／送信先機器違い（束ねない）" & vbTab & "新規"
+    dummy(16) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "HTTP" & vbTab & "80" & vbTab & "TCP" & vbTab & "HTTP通信／プロトコル・ポート違い（束ねない）" & vbTab & "新規"
+    dummy(17) = "CL01拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL01拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.32" & vbTab & "2001:db8::20" & vbTab & "NW-B" & vbTab & "HTTP" & vbTab & "80" & vbTab & "TCP" & vbTab & "HTTP通信／所属違い（束ねる）" & vbTab & "新規"
+    dummy(18) = "CL00拠点#2" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.21" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL00拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.22" & vbTab & "2001:db8::16" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "UDP" & vbTab & "名前解決" & vbTab & "新規"
+    dummy(19) = "CL01拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.31" & vbTab & "" & vbTab & "NW-A" & vbTab & "CL01拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.32" & vbTab & "2001:db8::20" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "UDP" & vbTab & "名前解決／所属違い（束ねる）" & vbTab & "新規"
+    dummy(20) = "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "DNS" & vbTab & "53" & vbTab & "TCP" & vbTab & "名前解決／TCP・UDP違い（束ねない）" & vbTab & "新規"
+    dummy(21) = "CL01拠点#1" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.34" & vbTab & "" & vbTab & "" & vbTab & "CL00拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視／IPv6なし" & vbTab & "新規"
+    dummy(22) = "CL00拠点#2" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.24" & vbTab & "" & vbTab & "" & vbTab & "CL00拠点#2" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.23" & vbTab & "2001:db8::17" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視／所属違い（束ねる）" & vbTab & "新規"
+    dummy(23) = "CL06拠点#1" & vbTab & "なになに監視サーバ#1" & vbTab & "192.0.2.74" & vbTab & "" & vbTab & "" & vbTab & "CL06拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.73" & vbTab & "2001:db8::49" & vbTab & "NW-C" & vbTab & "監視" & vbTab & "161" & vbTab & "UDP" & vbTab & "SNMP監視／対象拠点違いでも束ねる" & vbTab & "新規"
+    dummy(24) = "OP09拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.101" & vbTab & "2001:db8::65" & vbTab & "NW-A" & vbTab & "OP09拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.102" & vbTab & "2001:db8::66" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／区分違い・削除（新規とは束ねない）" & vbTab & "削除"
+    dummy(25) = "OP09拠点#2" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.111" & vbTab & "2001:db8::6f" & vbTab & "NW-A" & vbTab & "OP09拠点#2" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.112" & vbTab & "2001:db8::70" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／所属違い（束ねる）" & vbTab & "削除"
+    dummy(26) = "CL00拠点#1" & vbTab & "なになにAPサーバ#1" & vbTab & "192.0.2.12" & vbTab & "2001:db8::c" & vbTab & "NW-B" & vbTab & "CL00拠点#1" & vbTab & "なになにWebサーバ#1" & vbTab & "192.0.2.11" & vbTab & "2001:db8::b" & vbTab & "NW-A" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／向きが逆（束ねない）" & vbTab & "新規"
+    dummy(27) = "CL00拠点#1" & vbTab & "なになにバックアップサーバ#1" & vbTab & "192.0.2.15" & vbTab & "2001:db8::f" & vbTab & "NW-D" & vbTab & "CL00拠点#1" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.13" & vbTab & "2001:db8::d" & vbTab & "NW-C" & vbTab & "バックアップ" & vbTab & "873" & vbTab & "TCP" & vbTab & "バックアップ" & vbTab & "新規"
+    dummy(28) = "CL00拠点#2" & vbTab & "なになにバックアップサーバ#1" & vbTab & "192.0.2.25" & vbTab & "2001:db8::19" & vbTab & "NW-D" & vbTab & "CL00拠点#2" & vbTab & "なになにDBサーバ#1" & vbTab & "192.0.2.23" & vbTab & "2001:db8::17" & vbTab & "NW-C" & vbTab & "バックアップ" & vbTab & "873" & vbTab & "TCP" & vbTab & "バックアップ／所属違い（束ねる）" & vbTab & "新規"
+    dummy(29) = "OP99拠点#1" & vbTab & "なになにWebサーバ#9" & vbTab & "192.0.2.199" & vbTab & "2001:db8::199" & vbTab & "NW-A" & vbTab & "OP99拠点#1" & vbTab & "なになにAPサーバ#9" & vbTab & "192.0.2.199" & vbTab & "2001:db8::199" & vbTab & "NW-B" & vbTab & "HTTPS" & vbTab & "443" & vbTab & "TCP" & vbTab & "HTTPS通信／マスター未登録の例" & vbTab & "新規"
     For i = 0 To 29
         parts = Split(dummy(i), vbTab)
         If IsArray(parts) Then
-            For c = 0 To 13
+            For c = 0 To 14
                 If c <= UBound(parts) Then
                     SkWriteCell ws, 6 + i, c + 1, CStr(parts(c)), True, False
                 End If
@@ -1446,7 +1536,7 @@ Sub SkWriteDummyInput(ws As Worksheet)
         Err.Clear
     Next i
     On Error Resume Next
-    ws.Range(ws.Cells(6, 1), ws.Cells(35, 14)).Borders.LineStyle = 1
+    ws.Range(ws.Cells(6, 1), ws.Cells(35, 15)).Borders.LineStyle = 1
     Err.Clear
 End Sub
 
@@ -1500,8 +1590,8 @@ Sub SetupShokigyo()
         Exit Sub
     End If
     If SkIsStandardInput(wsIn) Then
-        SkWriteCell wsIn, 1, 1, "小企業 要件表入力（14列）→ 変更管理表（対象拠点＋10列）へ変換", False, True
-        SkWriteCell wsIn, 2, 1, "要件表のデータ行を6行目から下にコピペしてください（見出し行ごと貼っても読み飛ばします）。列は固定: 送信元（所属／機器名／IPv4／IPv6／NW名）、送信先（所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的・備考）。目的と備考は同じ列です（出力では目的と備考の両方に入ります）。所属はCLほにゃらら形式（種別＋所属。例 CL00拠点#1）で書き、「対象拠点マスター」シート（A対象拠点／B種別／C所属）で所属（ほにゃらら部分）→対象拠点を紐づけてから「変更管理表を作成」を押してください。下はダミー30行です（実データを貼る前にダミー行を消してください）。", True, False
+        SkWriteCell wsIn, 1, 1, "小企業 要件表入力（15列）→ 変更管理表（対象拠点＋11列）へ変換", False, True
+        SkWriteCell wsIn, 2, 1, "要件表のデータ行を6行目から下にコピペしてください（見出し行ごと貼っても読み飛ばします）。列は固定: 送信元（所属／機器名／IPv4／IPv6／NW名）、送信先（所属／機器名／IPv4／IPv6／NW名／プロトコル／ポート番号／TCP・UDP／目的・備考）、区分（新規／削除など。区分列が無い14列でも変換でき、区分は空欄になります。新規と削除は同じ通信でも別行になります）。目的と備考は同じ列です（出力では目的と備考の両方に入ります）。書式ごと貼ると「セル書式が多すぎる」になるので、貼り付けは値のみ（Ctrl+Shift+V→値）か、貼る前に「入力の書式をクリア」を押してください。所属はCLほにゃらら形式（種別＋所属。例 CL00拠点#1）で書き、「対象拠点マスター」シート（A対象拠点／B種別／C所属）で所属（ほにゃらら部分）→対象拠点を紐づけてから「変更管理表を作成」を押してください。下はダミー30行です（実データを貼る前にダミー行を消してください）。", True, False
         SkWriteCell wsIn, 3, 1, "（ボタンはSetup実行後にここに出ます）", True, False
         SkWriteInputHeaders wsIn
         On Error Resume Next
@@ -1514,7 +1604,7 @@ Sub SetupShokigyo()
         On Error GoTo ErrH
     End If
     SkSetWidths wsIn, "input"
-    hasIn = SkSheetHasData(wsIn, 6, 14)
+    hasIn = SkSheetHasData(wsIn, 6, 15)
     If Not hasIn And SkIsStandardInput(wsIn) Then
         SkStep = "入力ダミー投入"
         SkWriteDummyInput wsIn
@@ -1560,8 +1650,8 @@ Sub SetupShokigyo()
               "発生箇所: " & SkStep & " / " & SkLastErr
         Exit Sub
     End If
-    SkWriteCell wsOut, 1, 1, "小企業 変更管理表（対象拠点＋10列。集約した所属はセル内改行。未登録は対象拠点空欄で入力値そのまま。IPは出力しない）", False, True
-    SkWriteCell wsOut, 2, 1, "「変更管理表を作成」を押すと、ここに変更管理表（対象拠点＋10列）が出ます。", True, False
+    SkWriteCell wsOut, 1, 1, "小企業 変更管理表（対象拠点＋11列。区分は入力値そのまま。集約した所属はセル内改行。未登録は対象拠点空欄で入力値そのまま。IPは出力しない）", False, True
+    SkWriteCell wsOut, 2, 1, "「変更管理表を作成」を押すと、ここに変更管理表（対象拠点＋11列）が出ます。", True, False
     SkWriteOutputHeaders wsOut
     SkSetWidths wsOut, "output"
 
