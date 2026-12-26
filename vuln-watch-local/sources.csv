@@ -1,0 +1,5 @@
+﻿ベンダー,取得先名,URL,有効
+Palo Alto,Security Advisories RSS,https://security.paloaltonetworks.com/rss.xml,1
+Cisco,PSIRT Security Advisory RSS,https://sec.cloudapps.cisco.com/security/center/psirtrss20/CiscoSecurityAdvisory.xml,1
+Fortinet,PSIRT IR RSS,https://filestore.fortinet.com/fortiguard/rss/ir.xml,1
+NEC,製品セキュリティ情報(公式RSS未確認のため空欄),,0
